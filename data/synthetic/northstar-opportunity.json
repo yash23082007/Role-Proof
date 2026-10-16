@@ -1,0 +1,10 @@
+{
+  "dataset": "synthetic",
+  "version": "1.0",
+  "fictional": true,
+  "company": "Northstar Labs",
+  "role": "Product Design Intern",
+  "location": "Bengaluru",
+  "compensation": "₹35,000 per month",
+  "note": "This example is fictional and must not be used as a real-world label."
+}

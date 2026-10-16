@@ -1,0 +1,29 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      ROLEPROOF_DB: /data/roleproof.sqlite3
+      ROLEPROOF_CORS_ORIGINS: http://127.0.0.1:3000,http://localhost:3000
+      URL_FETCH_ENABLED: ${URL_FETCH_ENABLED:-false}
+    volumes:
+      - roleproof-data:/data
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      ROLEPROOF_API_URL: http://api:8000
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  roleproof-data:
