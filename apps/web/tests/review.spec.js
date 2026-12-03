@@ -23,3 +23,24 @@ test('synthetic review can be inspected, corrected, exported, and deleted', asyn
   await page.getByRole('button', { name: 'Delete review' }).click();
   await expect(page.getByText('Review deleted from local history.')).toBeVisible();
 });
+
+test('saved reviews page lists created reviews and supports feedback and deletion', async ({ page }) => {
+  await page.goto('/demo');
+  await page.getByRole('button', { name: /Load synthetic example/ }).click();
+  await page.getByRole('button', { name: /Create evidence review/ }).click();
+  await expect(page.getByRole('heading', { name: 'Was this review helpful?' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Useful' }).click();
+  await page.getByRole('button', { name: 'Save feedback' }).click();
+  await expect(page.getByText('Feedback saved locally for this review.')).toBeVisible();
+
+  const urlParts = page.url().split('/');
+  const checkId = urlParts[urlParts.length - 1];
+
+  await page.getByRole('link', { name: 'Saved reviews' }).click();
+  await expect(page.getByRole('heading', { name: 'Saved reviews' })).toBeVisible();
+  await expect(page.getByText(checkId)).toBeVisible();
+
+  await page.getByRole('button', { name: `Delete review ${checkId}` }).click();
+  await expect(page.getByText(checkId)).not.toBeVisible();
+});

@@ -8,7 +8,7 @@ import EmptyState from './EmptyState';
 import EvidenceDrawer from './EvidenceDrawer';
 import FindingCard from './FindingCard';
 import SourceBadge from './SourceBadge';
-import { createCheck, deleteCheck, exportUrl, getCheck, updateClaim } from '../lib/api';
+import { createCheck, deleteCheck, exportUrl, getCheck, submitFeedback, updateClaim } from '../lib/api';
 import { formatDate } from '../lib/formatters';
 import type { Report, Source } from '../lib/schemas';
 
@@ -20,6 +20,10 @@ export default function ReviewWorkspace({ mode = 'create', initialText = '', che
   const [source, setSource] = useState<Source | null>(null);
   const [deleted, setDeleted] = useState(false);
   const [lastForm, setLastForm] = useState<ArtifactForm | null>(null);
+  const [feedbackKind, setFeedbackKind] = useState<'useful' | 'incorrect_match' | 'could_not_verify' | null>(null);
+  const [feedbackNote, setFeedbackNote] = useState('');
+  const [feedbackSent, setFeedbackSent] = useState(false);
+  const [feedbackBusy, setFeedbackBusy] = useState(false);
 
   const waitForRun = async (id: string, onUpdate: (value: Report) => void) => {
     let current = await getCheck(id);
@@ -75,14 +79,28 @@ export default function ReviewWorkspace({ mode = 'create', initialText = '', che
     const blob = await response.blob(); const anchor = document.createElement('a'); anchor.href = URL.createObjectURL(blob); anchor.download = `roleproof-${report.id}.${format}`; anchor.click(); URL.revokeObjectURL(anchor.href);
   };
 
+  const submitReviewFeedback = async () => {
+    if (!report || !feedbackKind) return;
+    setFeedbackBusy(true);
+    setError('');
+    try {
+      await submitFeedback(report.id, feedbackKind, feedbackNote);
+      setFeedbackSent(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not save feedback.');
+    } finally {
+      setFeedbackBusy(false);
+    }
+  };
+
   if (report) return <main className="page-shell review-shell"><div className="review-titlebar"><div><Link href="/checks/new" className="back-link">← New review</Link><span className="eyebrow">EVIDENCE REVIEW · {report.id}</span><h1>Here’s what the material says.</h1><p>Created {formatDate(report.created_at)} · This is a structured review, not a fraud verdict.</p></div><div className="export-menu"><button className="button button-secondary" onClick={() => void download('json')}>Export JSON ↓</button><button className="button button-secondary" onClick={() => void download('csv')}>Export CSV ↓</button><button className="icon-button danger" aria-label="Delete review" onClick={() => void remove()}>⌫</button></div></div>
     {error && <p className="form-error" role="alert">{error}</p>}
     {busy && <div className="progress-card" role="status"><span className="spinner"/><div><strong>{progressStage.replaceAll('_', ' ') || 'Analysis in progress'}</strong><p>Refreshed from the persisted run status.</p></div></div>}
     {(report.error || report.status === 'failed') && <p className="form-error" role="alert">{report.error || 'Analysis failed. You can retry with the supplied materials.'}</p>}
     {report.status === 'failed' && lastForm && <button className="button button-secondary" onClick={() => void submit(lastForm)}>Retry with the supplied materials</button>}
     {report.status === 'failed' && !lastForm && <Link className="button button-secondary" href="/checks/new">Start a new review to resubmit materials</Link>}
-    <div className="report-summary"><div><span className="eyebrow">REVIEW SCOPE</span><p>{report.scope}</p></div><div><span className="eyebrow">SOURCES</span><strong>{report.sources.length}</strong><small>supplied or checked</small></div><div><span className="eyebrow">STATUS</span><strong className="status-complete">{report.status}</strong><small>{report.methodology_version} method</small></div></div>
-    <div className="review-columns"><div className="review-primary"><section className="panel findings-panel"><div className="panel-heading"><div><span className="eyebrow">WHAT TO REVIEW</span><h2>Findings & open questions</h2></div><span className="tiny-note">{report.findings.length} items</span></div><div className="finding-list">{report.findings.map(item => <FindingCard key={item.id} finding={item} onEvidence={id => setSource(report.sources.find(item => item.id === id) || null)}/>)}</div></section><ClaimTable claims={report.claims} onSave={saveClaim}/></div><aside className="review-aside"><section className="panel"><div className="panel-heading"><div><span className="eyebrow">SOURCE TRAIL</span><h2>What we looked at</h2></div></div><div className="source-list">{report.sources.map(item => <button className="source-item" key={item.id} onClick={() => setSource(item)}><span className="source-title">{item.url || 'Supplied text'}</span><SourceBadge status={item.status}/><span className="source-detail">{item.detail}</span></button>)}</div></section><section className="caution-card"><span className="caution-mark">i</span><div><strong>Unknown is not unsafe.</strong><p>A missing match, inaccessible page, or unusual detail does not establish wrongdoing. Verify important facts through a contact you find independently.</p></div></section><section className="panel limitation-panel"><h2>Scope limits</h2><ul>{report.limitations.map(item => <li key={item}>{item}</li>)}</ul></section></aside></div><EvidenceDrawer source={source} onClose={() => setSource(null)}/></main>;
+    <div className="report-summary"><div><span className="eyebrow">REVIEW SCOPE</span><p>{report.scope}</p></div><div><span className="eyebrow">SOURCES</span><strong>{report.sources.length}</strong><small>supplied or checked</small></div><div><span className="eyebrow">STATUS</span><strong className={`status-${report.status}`}>{report.status}</strong><small>{report.methodology_version} method</small></div></div>
+    <div className="review-columns"><div className="review-primary"><section className="panel findings-panel"><div className="panel-heading"><div><span className="eyebrow">WHAT TO REVIEW</span><h2>Findings & open questions</h2></div><span className="tiny-note">{report.findings.length} items</span></div><div className="finding-list">{report.findings.map(item => <FindingCard key={item.id} finding={item} onEvidence={id => setSource(report.sources.find(item => item.id === id) || null)}/>)}</div></section><ClaimTable claims={report.claims} onSave={saveClaim}/></div><aside className="review-aside"><section className="panel"><div className="panel-heading"><div><span className="eyebrow">SOURCE TRAIL</span><h2>What we looked at</h2></div></div><div className="source-list">{report.sources.map(item => <button className="source-item" key={item.id} onClick={() => setSource(item)}><span className="source-title">{item.url || 'Supplied text'}</span><SourceBadge status={item.status}/><span className="source-detail">{item.detail}</span></button>)}</div></section><section className="caution-card"><span className="caution-mark">i</span><div><strong>Unknown is not unsafe.</strong><p>A missing match, inaccessible page, or unusual detail does not establish wrongdoing. Verify important facts through a contact you find independently.</p></div></section><section className="panel limitation-panel"><h2>Scope limits</h2><ul>{report.limitations.map(item => <li key={item}>{item}</li>)}</ul></section>{report.status === 'completed' && <section className="panel feedback-panel"><div className="panel-heading"><div><span className="eyebrow">LOCAL FEEDBACK</span><h2>Was this review helpful?</h2></div></div>{feedbackSent ? <p className="success-notice notice">Feedback saved locally for this review.</p> : <><div className="feedback-options">{([['useful', 'Useful'], ['incorrect_match', 'Incorrect match'], ['could_not_verify', 'Could not verify']] as const).map(([kind, label]) => <button key={kind} type="button" className={`feedback-chip${feedbackKind === kind ? ' active' : ''}`} onClick={() => setFeedbackKind(kind)}>{label}</button>)}</div><textarea className="compact-textarea" rows={2} maxLength={300} placeholder="Optional note about this review…" value={feedbackNote} onChange={e => setFeedbackNote(e.target.value)} /><button type="button" className="button button-secondary" disabled={!feedbackKind || feedbackBusy} onClick={() => void submitReviewFeedback()}>{feedbackBusy ? 'Saving…' : 'Save feedback'}</button></>}</section>}</aside></div><EvidenceDrawer source={source} onClose={() => setSource(null)}/></main>;
 
   if (checkId && !report && !error) return <main className="page-shell"><div className="progress-card" role="status"><span className="spinner"/><div><strong>{progressStage ? `Analysis: ${progressStage.replaceAll('_', ' ')}` : 'Loading saved review'}</strong><p>Checking the persisted run status and stage.</p></div></div></main>;
   if (checkId && !report && error) return <main className="page-shell"><p className="form-error" role="alert">{error}</p><EmptyState title="Review unavailable" message="This review may have been deleted or the local API may be offline."/></main>;

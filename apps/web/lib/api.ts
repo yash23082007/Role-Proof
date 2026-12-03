@@ -28,7 +28,13 @@ export function createCheck(input: CreateCheckInput) {
 
 export const getCheck = (id: string) => request<Report>(`/api/v1/runs/${encodeURIComponent(id)}`);
 export const getRunEvents = (id: string, after = 0) => request<{ items: Array<{ id: number; status: string; stage: string; created_at: string }>; next: number }>(`/api/v1/runs/${encodeURIComponent(id)}/events?after=${after}`);
-export const listChecks = () => request<Array<{ id: string; created_at: string; status: string }>>('/api/v1/checks');
+export const listChecks = () => request<Array<{ id: string; created_at: string; updated_at: string; status: string; stage: string; source_count: number; error: string | null }>>('/api/v1/checks');
+export const submitFeedback = (id: string, kind: 'useful' | 'incorrect_match' | 'could_not_verify', note = '') =>
+  request<{ id: string; run_id: string; kind: string; created_at: string }>(`/api/v1/checks/${encodeURIComponent(id)}/feedback`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind, note }),
+  });
 export const updateClaim = (id: string, label: string, value: string) => request<Report>(`/api/v1/checks/${encodeURIComponent(id)}/claims/${encodeURIComponent(label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''))}`, {
   method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ label, value }),
 });

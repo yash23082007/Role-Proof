@@ -887,8 +887,69 @@ p {
   font-size: 9px;
   color: #75877d;
 }
-.status-complete {
+.status-complete,
+.status-completed {
   color: #267552;
+}
+.status-running {
+  color: var(--orange);
+}
+.status-failed {
+  color: #a63d2d;
+}
+.saved-list {
+  display: grid;
+  gap: 14px;
+  margin-top: 22px;
+}
+.saved-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}
+.saved-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.saved-meta p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.saved-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.feedback-panel {
+  display: grid;
+  gap: 12px;
+}
+.feedback-panel .panel-heading {
+  margin-bottom: 0;
+}
+.feedback-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.feedback-chip {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12px;
+}
+.feedback-chip.active {
+  background: var(--mint);
+  border-color: var(--green);
+  color: var(--green);
+  font-weight: 700;
 }
 .review-columns {
   display: grid;

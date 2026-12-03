@@ -12,6 +12,7 @@ export default function AppHeader() {
       <nav aria-label="Main navigation">
         <Link href="/demo">Demo</Link>
         <Link href="/checks/new">New check</Link>
+        <Link href="/checks">Saved reviews</Link>
         <Link href="/methodology">Methodology</Link>
         <Link href="/privacy">Privacy</Link>
       </nav>
