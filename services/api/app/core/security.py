@@ -7,7 +7,7 @@ import ssl
 import time
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
-from ..config import MAX_PAGE_BYTES, MAX_REDIRECTS
+from ..config import MAX_PAGE_BYTES, MAX_REDIRECTS, MAX_TEXT
 from ..ingestion.extract_html import TextExtractor
 
 

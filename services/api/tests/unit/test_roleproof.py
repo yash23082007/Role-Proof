@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from services.api.app import main as rp
+from services.api.app.core import security
 
 
 @pytest.fixture()
@@ -67,7 +68,7 @@ def test_redirect_to_loopback_is_rejected_before_second_fetch(monkeypatch):
             raise ValueError("Private, local, and reserved network addresses are blocked")
         calls.append(url)
         return 302, {"location": "http://127.0.0.1/admin"}, b""
-    monkeypatch.setattr(rp, "fetch_once", fake_fetch)
+    monkeypatch.setattr(security, "fetch_once", fake_fetch)
     with pytest.raises(ValueError):
         rp.fetch_public("https://example.com/")
     assert len(calls) == 1

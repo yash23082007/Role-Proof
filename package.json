@@ -2,7 +2,9 @@
   "name": "roleproof",
   "private": true,
   "version": "0.1.0",
-  "workspaces": ["apps/web"],
+  "workspaces": [
+    "apps/web"
+  ],
   "scripts": {
     "dev": "npm run dev --workspace @roleproof/web",
     "build": "npm run build --workspace @roleproof/web",
@@ -13,6 +15,7 @@
   },
   "devDependencies": {
     "@playwright/test": "1.64.1",
-    "concurrently": "9.2.1"
+    "concurrently": "9.2.1",
+    "prettier": "^3.9.10"
   }
 }

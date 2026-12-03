@@ -5,6 +5,7 @@ import socket
 import pytest
 
 from services.api.app import main as api
+from services.api.app.core import security
 
 
 @pytest.mark.parametrize("url", [
@@ -44,13 +45,13 @@ def test_redirect_to_loopback_is_rejected_before_second_fetch(monkeypatch: pytes
         calls.append(url)
         return 302, {"location": "http://127.0.0.1/admin"}, b""
 
-    monkeypatch.setattr(api, "fetch_once", fake_fetch)
+    monkeypatch.setattr(security, "fetch_once", fake_fetch)
     with pytest.raises(ValueError):
         api.fetch_public("https://example.com/")
     assert calls == ["https://example.com/"]
 
 
 def test_non_html_response_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(api, "fetch_once", lambda *args, **kwargs: (200, {"content-type": "application/octet-stream"}, b"binary"))
+    monkeypatch.setattr(security, "fetch_once", lambda *args, **kwargs: (200, {"content-type": "application/octet-stream"}, b"binary"))
     with pytest.raises(ValueError, match="HTML or plain-text"):
         api.fetch_public("https://example.com/file")

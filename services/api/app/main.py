@@ -25,7 +25,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, HttpUrl, field_validator
-from .config import DB_PATH, MAX_ANALYSIS_SECONDS, MAX_FILE, MAX_NETWORK_REQUESTS, MAX_PAGE_BYTES, MAX_PAGES, MAX_REDIRECTS, MAX_TEXT, MAX_URLS, ROOT, URL_FETCH_ENABLED
+from .config import DB_PATH, MAX_ANALYSIS_SECONDS, MAX_FILE, MAX_NETWORK_REQUESTS, MAX_TEXT, MAX_URLS, ROOT, URL_FETCH_ENABLED
+from .core import security
+from .core.security import fetch_once, fetch_public, public_addresses, report_url, validate_url
+from .ingestion.extract_html import TextExtractor
+from .ingestion.extract_image import extract_image
+from .ingestion.extract_pdf import extract_pdf
+from .ingestion.normalize_text import extract_claims
+from .ingestion.validate_file import read_upload
+from .schemas.check import CheckRequest, ClaimUpdate
+from .verification.rules import build_findings, compare_source_claims, finding
 
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
@@ -115,326 +124,38 @@ def init_db() -> None:
         db.execute("UPDATE runs SET status='failed',stage='interrupted',updated_at=?,error='The local process stopped before this run finished. Resubmit the supplied input to retry.' WHERE status='running'", (dt.datetime.now(dt.timezone.utc).isoformat(),))
 
 
-class CheckRequest(BaseModel):
-    text: str = Field(default="", max_length=MAX_TEXT)
-    listing_url: str | None = Field(default=None, max_length=2048)
-    source_urls: list[str] = Field(default_factory=list, max_length=3)
-
-    @field_validator("listing_url")
-    @classmethod
-    def valid_listing(cls, value: str | None) -> str | None:
-        if value:
-            validate_url(value)
-        return value
-
-    @field_validator("source_urls")
-    @classmethod
-    def valid_sources(cls, values: list[str]) -> list[str]:
-        for value in values:
-            validate_url(value)
-        return values
 
 
-class ClaimUpdate(BaseModel):
-    label: str = Field(min_length=1, max_length=80)
-    value: str = Field(min_length=1, max_length=500)
 
 
-class TextExtractor(html.parser.HTMLParser):
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.parts: list[str] = []
-        self.skip = 0
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in {"script", "style", "noscript", "svg", "template"}:
-            self.skip += 1
-        elif tag in {"p", "br", "div", "li", "h1", "h2", "h3", "tr"}:
-            self.parts.append("\n")
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag in {"script", "style", "noscript", "svg", "template"} and self.skip:
-            self.skip -= 1
-        elif tag in {"p", "li", "h1", "h2", "h3", "tr"}:
-            self.parts.append("\n")
-
-    def handle_data(self, data: str) -> None:
-        if not self.skip:
-            self.parts.append(data)
 
 
-def validate_url(value: str) -> tuple[str, str, int, str]:
-    if len(value) > 2048:
-        raise ValueError("Source URL exceeds the 2,048-character limit")
-    try:
-        parsed = urlsplit(value)
-        host = (parsed.hostname or "").rstrip(".").encode("idna").decode("ascii")
-        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
-    except (ValueError, UnicodeError):
-        raise ValueError("Invalid source URL") from None
-    if parsed.scheme.lower() not in {"http", "https"} or not host or parsed.username or parsed.password:
-        raise ValueError("Only public HTTP or HTTPS URLs without credentials are supported")
-    if port != (443 if parsed.scheme.lower() == "https" else 80):
-        raise ValueError("Only standard HTTP and HTTPS ports are supported")
-    if any(ord(ch) < 32 for ch in value):
-        raise ValueError("Invalid control character in URL")
-    path = parsed.path or "/"
-    if not path.startswith("/"):
-        path = "/" + path
-    target = path + ("?" + parsed.query if parsed.query else "")
-    return parsed.scheme.lower(), host, port, target
 
 
-def report_url(value: str) -> str:
-    """Remove common credential-like query parameters before retaining URL metadata."""
-    try:
-        parsed = urlsplit(value)
-        private_keys = {"token", "access_token", "auth", "authorization", "key", "api_key", "password", "session", "code", "signature", "sig"}
-        query = [(key, val) for key, val in parse_qsl(parsed.query, keep_blank_values=True) if key.casefold() not in private_keys]
-        safe_netloc = parsed.netloc.rsplit("@", 1)[-1]
-        return urlunsplit((parsed.scheme, safe_netloc, parsed.path, urlencode(query, doseq=True), ""))
-    except ValueError:
-        return ""
 
 
-def public_addresses(host: str, port: int) -> list[tuple[int, tuple[Any, ...]]]:
-    try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        raise ValueError(f"DNS lookup failed: {exc.__class__.__name__}") from None
-    result: list[tuple[int, tuple[Any, ...]]] = []
-    for family, socktype, proto, _, sockaddr in infos:
-        try:
-            ip = ipaddress.ip_address(sockaddr[0].split("%")[0])
-        except ValueError:
-            raise ValueError("Source host did not resolve to a valid IP") from None
-        if not ip.is_global:
-            raise ValueError("Private, local, and reserved network addresses are blocked")
-        result.append((family, sockaddr))
-    if not result:
-        raise ValueError("Source host did not resolve")
-    return result
 
 
-def fetch_once(url: str, deadline: float | None = None, budget: dict[str, int] | None = None) -> tuple[int, dict[str, str], bytes]:
-    if deadline is not None and time.monotonic() >= deadline:
-        raise ValueError("Analysis time budget reached before source retrieval")
-    if budget is not None:
-        if budget["remaining"] <= 0:
-            raise ValueError("Analysis network-request limit reached")
-        budget["remaining"] -= 1
-    scheme, host, port, target = validate_url(url)
-    addresses = public_addresses(host, port)
-    last_error: Exception | None = None
-    for family, sockaddr in addresses[:4]:
-        sock: socket.socket | None = None
-        try:
-            sock = socket.socket(family, socket.SOCK_STREAM)
-            timeout = min(5, max(0.1, deadline - time.monotonic())) if deadline is not None else 5
-            sock.settimeout(timeout)
-            sock.connect(sockaddr)  # Connect to the validated IP, avoiding a second DNS lookup.
-            if not ipaddress.ip_address(sock.getpeername()[0].split("%")[0]).is_global:
-                raise ValueError("Connected address is not public")
-            if scheme == "https":
-                sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
-                timeout = min(5, max(0.1, deadline - time.monotonic())) if deadline is not None else 5
-                sock.settimeout(timeout)
-            try:
-                is_ipv6 = ipaddress.ip_address(host).version == 6
-            except ValueError:
-                is_ipv6 = False
-            host_display = f"[{host}]" if is_ipv6 else host
-            host_header = host_display if port == (443 if scheme == "https" else 80) else f"{host_display}:{port}"
-            request = (f"GET {target} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: RoleProof/0.1 (+local evidence review)\r\nAccept: text/html,application/xhtml+xml;q=0.9\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n").encode("ascii", "strict")
-            sock.sendall(request)
-            response = http.client.HTTPResponse(sock)
-            response.begin()
-            headers = {key.lower(): value for key, value in response.getheaders()}
-            body = response.read(MAX_PAGE_BYTES + 1)
-            if len(body) > MAX_PAGE_BYTES:
-                raise ValueError("Source response exceeded the 128 KB limit")
-            return response.status, headers, body
-        except (OSError, ssl.SSLError, http.client.HTTPException, UnicodeError) as exc:
-            last_error = exc
-        finally:
-            if sock:
-                sock.close()
-    raise ValueError(f"Source could not be retrieved: {(last_error.__class__.__name__ if last_error else 'NetworkError')}")
 
 
-def fetch_public(url: str, deadline: float | None = None, budget: dict[str, int] | None = None) -> tuple[str, str]:
-    current = url
-    for redirect in range(MAX_REDIRECTS + 1):
-        status, headers, body = fetch_once(current, deadline, budget)
-        if status in {301, 302, 303, 307, 308}:
-            location = headers.get("location")
-            if not location or redirect == MAX_REDIRECTS:
-                raise ValueError("Source redirected too many times or omitted its redirect target")
-            current = urljoin(current, location)
-            validate_url(current)  # Every redirect is checked before it is followed.
-            continue
-        if status < 200 or status >= 300:
-            raise ValueError(f"Source returned HTTP {status}")
-        content_type = headers.get("content-type", "").lower()
-        if not any(kind in content_type for kind in ("text/html", "application/xhtml+xml", "text/plain")):
-            raise ValueError("Source is not an HTML or plain-text page")
-        charset_match = re.search(r"charset=([\w.-]+)", content_type)
-        charset = charset_match.group(1) if charset_match else "utf-8"
-        text = body.decode(charset, errors="replace")
-        if "html" in content_type:
-            parser = TextExtractor()
-            parser.feed(text)
-            text = " ".join(" ".join(parser.parts).split())
-        return report_url(current), text[:MAX_TEXT]
-    raise ValueError("Source redirect limit exceeded")
 
 
-def first(pattern: str, text: str, group: int = 1) -> str:
-    match = re.search(pattern, text, flags=re.I | re.M)
-    return re.sub(r"[.,;]+$", "", (match.group(group) if match else "").strip())
 
 
-def extract_claims(text: str, artifact_id: str) -> list[dict[str, str]]:
-    company = first(r"(?:^|\n)\s*([A-Z][A-Za-z0-9&.' -]{1,48}?)\s+(?:is hiring|is looking|seeks|careers|job opening)", text) or first(r"(?:company|employer)\s*[:\-]\s*([^\n]+)", text)
-    role = first(r"(?:hiring|looking for|seeks|position(?:\s+is)?|role|job title)\s+(?:an?\s+)?([^\n.]{3,80})", text) or first(r"((?:Product|Software|Data|Marketing|Design|Research|Business|Engineering|Sales|Operations)[^\n.]{0,45}(?:Intern|Associate|Analyst|Engineer|Manager|Designer|Developer))", text)
-    location = first(r"(?:location|based in|in)\s*[:\-]?\s*((?:Bengaluru|Bangalore|Mumbai|Delhi|New Delhi|Hyderabad|Pune|Chennai|Kolkata|Remote|India|[A-Z][a-z]+(?:,\s*[A-Z][a-z]+)?))", text)
-    work = first(r"\b(remote|hybrid|on[- ]site|onsite)\b", text, 1)
-    compensation = first(r"(?:stipend|salary|compensation|pay)\s*[:\-]?\s*((?:₹|INR|\$|USD|€|£)?\s?[\d,.]+\s*(?:k|K|LPA|per\s+(?:month|year|annum)|/\s*(?:month|year)|monthly|annually)?)", text)
-    deadline = first(r"(?:apply by|deadline|applications? close(?:s)?|closing date)\s*[:\-]?\s*([^\n.]{3,50})", text)
-    app_url = report_url(first(r"https?://[^\s)<>]+", text, 0))
-    email = "; ".join(dict.fromkeys(re.findall(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", text, flags=re.I)))
-    fee_parts = [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", text) if re.search(r"application fee|registration fee|deposit|\bpay\b|payment|training fee|refundable equipment", part, re.I)]
-    fee = " · ".join(dict.fromkeys(fee_parts))
-    experience = first(r"(?:experience|years? of experience|required experience)\s*[:\-]?\s*([^\n.]{2,60})", text)
-    promises = first(r"[^\n.!?]*(?:guaranteed job|guaranteed placement|100% placement|assured placement|earn\s+\$?\d)[^\n.!?]*", text, 0)
-    values = [
-        ("Company", company), ("Role title", role), ("Location / work mode", " · ".join(x for x in (location, work) if x)),
-        ("Compensation", compensation), ("Application deadline", deadline), ("Application URL", app_url), ("Contact email", email),
-        ("Payment / fee language", fee), ("Experience requirement", experience), ("Major promise", promises),
-    ]
-    return [{"label": label, "value": value or "Not found in supplied text", "artifact_id": artifact_id} for label, value in values]
 
 
-def email_domain(value: str) -> str:
-    match = re.search(r"@([^\s>]+)", value)
-    return match.group(1).lower().rstrip(".") if match else ""
 
 
-def host_domain(value: str) -> str:
-    try:
-        return (urlsplit(value).hostname or "").lower().removeprefix("www.")
-    except ValueError:
-        return ""
 
 
-def build_findings(claims: list[dict[str, str]], source_ids: list[str]) -> list[dict[str, str]]:
-    c = {item["label"]: item["value"] for item in claims}
-    refs = {item["label"]: item.get("artifact_id") for item in claims}
-    def ref(label: str) -> str | None:
-        value = refs.get(label)
-        return value if value in source_ids else None
-    findings: list[dict[str, str]] = []
-    fee = c.get("Payment / fee language", "")
-    if fee != "Not found in supplied text" and fee:
-        fee_parts = [part.strip() for part in re.split(r"[·\n]+|(?<=[.!?])\s+", fee) if part.strip()]
-        denied_parts = [part for part in fee_parts if re.search(r"no\s+(?:application|registration|training)\s+fee|no payment|no\s+fee", part, re.I)]
-        denial = bool(fee_parts) and len(denied_parts) == len(fee_parts)
-        ask = any(re.search(r"request(?:ed)?|\bpay\b|deposit|transfer|send|payment|charge|fee\s+(?:is\s+)?(?:required|of)|₹|\$|\bINR\b", part, re.I) and not re.search(r"no\s+(?:application|registration|training)\s+fee|no payment|no\s+fee", part, re.I) for part in fee_parts)
-        if ask:
-            findings.append(finding("R-PAYMENT-01", "attention", "A payment or deposit is mentioned", "The supplied text includes a payment-related request. Verify any fee through an independently found official channel before paying.", fee, ref("Payment / fee language")))
-        elif denial:
-            findings.append(finding("R-PAYMENT-01", "consistent", "The text says no application fee is required", "This statement comes from the supplied material and has not been independently verified.", fee, ref("Payment / fee language")))
-    contact = c.get("Contact email", "")
-    email_doms = list(dict.fromkeys(re.findall(r"@([^\s;>]+)", contact.lower()))) if contact != "Not found in supplied text" else []
-    app_url = c.get("Application URL", "")
-    app_dom = host_domain(app_url) if app_url != "Not found in supplied text" else ""
-    mismatched_domains = [dom for dom in email_doms if app_dom and dom != app_dom]
-    if mismatched_domains and app_dom:
-        findings.append(finding("R-DOMAIN-01", "attention", "Contact and application domains differ", "The supplied contact email and application URL use different domains. Recruiters may use an agency or separate system; confirm authorization with the employer.", f"Email domains: {', '.join(email_doms)} · Application domain: {app_dom}", ref("Application URL") or ref("Contact email")))
-    elif any(dom in {"gmail.com", "yahoo.com", "outlook.com", "hotmail.com"} for dom in email_doms):
-        findings.append(finding("R-EMAIL-01", "attention", "A personal email provider is listed", "The contact uses a general email provider. This alone does not establish authenticity; verify the recruiter through an official company channel.", contact, ref("Contact email")))
-    promise = c.get("Major promise", "")
-    if promise and promise != "Not found in supplied text":
-        findings.append(finding("R-PROMISE-01", "attention", "A broad guarantee appears in the text", "Review this promise carefully and ask for specific, verifiable terms before relying on it.", promise, ref("Major promise")))
-    company = c.get("Company", "")
-    if company != "Not found in supplied text":
-        findings.append(finding("R-SOURCE-01", "open", "Company identity is not independently confirmed", "A company name was found in supplied material. This check does not verify its identity or ownership.", company, ref("Company")))
-    if not findings:
-        findings.append(finding("R-SCOPE-01", "open", "No high-signal rule matched", "That does not establish that the opportunity is safe. The review is limited to supplied artifacts and configured rules.", "No configured rule produced a finding."))
-    findings.append(finding("R-AUTH-01", "open", "Recruiter authorization remains open", "The available evidence does not establish whether the recruiter is authorized. Find a trusted company contact independently.", "No independent authorization source was checked."))
-    return findings
 
 
-def compare_source_claims(artifacts: list[dict[str, str]]) -> list[dict[str, str | None]]:
-    comparisons: list[dict[str, str | None]] = []
-    for label in ("Company", "Location / work mode", "Compensation", "Application deadline"):
-        observed: list[tuple[str, str]] = []
-        for artifact in artifacts:
-            value = next((item["value"] for item in extract_claims(artifact["text"], artifact["id"]) if item["label"] == label), "")
-            if value and value != "Not found in supplied text":
-                observed.append((artifact["id"], value))
-        distinct = []
-        seen: set[str] = set()
-        for source_id, value in observed:
-            normalized = re.sub(r"\s+", " ", value.casefold().strip(" .,:;"))
-            if normalized not in seen:
-                seen.add(normalized)
-                distinct.append((source_id, value))
-        if len(distinct) > 1:
-            first_source, first_value = distinct[0]
-            second_source, second_value = distinct[1]
-            comparisons.append(finding("R-CONFLICT-01", "conflict", f"{label} differs across supplied sources", "The sources contain different extracted values for this detail. Check both excerpts and confirm which, if either, is current.", f"{first_source}: {first_value} · {second_source}: {second_value}", second_source))
-    return comparisons
 
 
-def finding(rule: str, state: str, title: str, explanation: str, evidence: str, source_id: str | None = None) -> dict[str, str | None]:
-    return {"id": str(uuid.uuid4()), "rule_id": rule, "severity": "medium" if state == "attention" else "info", "state": state, "title": title, "explanation": explanation, "evidence": evidence[:1000], "source_id": source_id}
 
 
-def extract_pdf(content: bytes) -> tuple[str, str]:
-    if not content.startswith(b"%PDF-"):
-        raise ValueError("File does not have a PDF signature")
-    try:
-        import fitz  # PyMuPDF is optional for the static prototype.
-    except ImportError:
-        raise ValueError("PDF extraction is unavailable. Install the optional PyMuPDF dependency.") from None
-    try:
-        doc = fitz.open(stream=content, filetype="pdf")
-    except Exception:
-        raise ValueError("PDF could not be opened or is malformed") from None
-    if doc.page_count > MAX_PAGES:
-        raise ValueError(f"PDF exceeds the {MAX_PAGES}-page limit")
-    text = "\n".join(page.get_text("text") for page in doc)
-    if not text.strip():
-        raise ValueError("No selectable PDF text was found. OCR is not configured in this local build.")
-    return text[:MAX_TEXT], f"PDF text extracted from {doc.page_count} page(s)"
 
 
-def extract_image(content: bytes, filename: str) -> tuple[str, str]:
-    is_png = content.startswith(b"\x89PNG\r\n\x1a\n")
-    is_jpeg = content.startswith(b"\xff\xd8\xff")
-    if not (is_png or is_jpeg):
-        raise ValueError("Image does not have a PNG or JPEG signature")
-    try:
-        from PIL import Image, ImageOps
-        import pytesseract
-    except ImportError:
-        raise ValueError("Image OCR is unavailable. Install the optional Pillow and pytesseract packages plus the Tesseract binary.") from None
-    import io
-    try:
-        with Image.open(io.BytesIO(content)) as source:
-            if source.width * source.height > 30_000_000:
-                raise ValueError("Image exceeds the 30 megapixel limit")
-            image = ImageOps.exif_transpose(source).convert("RGB")
-            image.thumbnail((2400, 2400))
-            text = pytesseract.image_to_string(image, timeout=8)
-    except ValueError:
-        raise
-    except Exception as exc:
-        raise ValueError(f"OCR could not process this image ({exc.__class__.__name__})") from None
-    if not text.strip():
-        raise ValueError("OCR did not detect readable text in this image")
-    return text[:MAX_TEXT], "OCR text extracted from image; verify it against the original"
 
 
 def get_run(run_id: str) -> dict[str, Any]:
@@ -489,28 +210,6 @@ def persist_report(report: dict[str, Any], status: str, stage: str, text_chars: 
         db.execute("UPDATE runs SET updated_at=?,status=?,stage=?,text_chars=?,report_json=?,error=? WHERE id=?", (dt.datetime.now(dt.timezone.utc).isoformat(), status, stage, text_chars, json.dumps({k:v for k,v in report.items() if k not in {"claims","sources","findings"}}), error, report["id"]))
 
 
-async def read_upload(file: UploadFile) -> tuple[str, str]:
-    name = (file.filename or "upload").lower()
-    if not (name.endswith(".pdf") or name.endswith(".txt") or name.endswith(".png") or name.endswith(".jpg") or name.endswith(".jpeg")):
-        raise HTTPException(415, "Only PDF, UTF-8 text, PNG, and JPEG files are supported")
-    content = await file.read(MAX_FILE + 1)
-    if len(content) > MAX_FILE:
-        raise HTTPException(413, "Each file is limited to 5 MB")
-    if name.endswith(".pdf"):
-        try:
-            return (*extract_pdf(content),)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
-    if name.endswith((".png", ".jpg", ".jpeg")):
-        try:
-            return extract_image(content, name)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
-    try:
-        text = content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        raise HTTPException(422, "Text file must use UTF-8 encoding") from None
-    return text[:MAX_TEXT], "UTF-8 text file"
 
 
 @app.get("/api/health")
