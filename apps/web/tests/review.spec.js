@@ -9,6 +9,11 @@ test('synthetic review can be inspected, corrected, exported, and deleted', asyn
   await expect(page.getByRole('heading', { name: 'A payment or deposit is mentioned' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Contact and application domains differ' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Recruiter authorization remains open' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Run timeline' })).toBeVisible();
+  await page.getByRole('button', { name: /^Open question/ }).click();
+  await expect(page.getByRole('heading', { name: 'A payment or deposit is mentioned' })).not.toBeVisible();
+  await page.getByRole('button', { name: /^All/ }).click();
+  await expect(page.getByRole('heading', { name: 'A payment or deposit is mentioned' })).toBeVisible();
   await expect(page.getByText(/This is a structured review, not a fraud verdict/)).toBeVisible();
 
   const compensation = page.getByRole('textbox', { name: 'Edit Compensation' });

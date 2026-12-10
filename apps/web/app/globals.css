@@ -95,8 +95,14 @@ p {
   font-weight: 600;
 }
 .site-header nav a:hover,
+.site-header nav a.active,
 .info-footnote a:hover {
   color: var(--green);
+}
+.site-header nav a.active {
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 6px;
 }
 .header-cta {
   font-size: 13px;
@@ -1615,6 +1621,61 @@ p {
     padding: 9px 8px;
     font-size: 9px;
   }
+  .saved-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .saved-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .site-header {
+    height: auto;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding-top: 12px;
+    padding-bottom: 12px;
+  }
+  .site-header nav {
+    order: 3;
+    width: 100%;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+}
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.timeline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.timeline-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.timeline-item:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.timeline-item strong {
+  text-transform: capitalize;
+  color: var(--ink);
+}
+.timeline-item span {
+  color: var(--muted);
+  font-size: 11px;
 }
 .field-help {
   font-size: 11px;
