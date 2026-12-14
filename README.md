@@ -43,7 +43,7 @@ Open <http://127.0.0.1:3000>. The API and web ports are bound to the local machi
 - No fraud labels, probability score, or enabled ML model.
 - A domain difference, personal email, payment mention, conflict, or missing page is not proof of wrongdoing.
 - Public source ownership is not authenticated; important facts should be checked through an independently found official channel.
-- The local pilot has no login, tenant isolation, encryption at rest, hosted database, or durable job queue. Do not expose it to the public internet.
+- The app has no login, tenant isolation, or encryption at rest. The optional Render/Vercel setup is a shared demo only: all visitors can access and delete all saved reports. Use synthetic, non-sensitive data; do not treat it as a private or production service.
 - Input text and file bytes are processed for extraction. The original upload bytes are not persisted; report claims and source excerpts are stored locally until deletion.
 
 ## Project map
@@ -67,7 +67,7 @@ Playwright installs its Chromium browser in CI. For local runs, install it with 
 
 ## Deployment status
 
-No public deployment is configured. See [deployment notes](docs/deployment.md) before selecting a host. Free tiers change and may sleep, pause, or use ephemeral storage; do not treat them as unlimited or production reliable.
+No public deployment is configured automatically. See [deployment notes](docs/deployment.md) for the optional shared-demo setup on Render and Vercel. Re-check provider pricing and storage limits; this deployment is not suitable for private or sensitive user data.
 
 ## License
 

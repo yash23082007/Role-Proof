@@ -9,6 +9,7 @@ import { formatDate } from '../../lib/formatters';
 type CheckSummary = Awaited<ReturnType<typeof listChecks>>[number];
 
 export default function SavedChecksPage() {
+  const isSharedDemo = process.env.NEXT_PUBLIC_SHARED_DEMO === 'true';
   const [items, setItems] = useState<CheckSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -40,9 +41,9 @@ export default function SavedChecksPage() {
     <main className="page-shell review-shell">
       <div className="review-titlebar">
         <div>
-          <span className="eyebrow">LOCAL HISTORY</span>
+          <span className="eyebrow">{isSharedDemo ? 'SHARED DEMO HISTORY' : 'LOCAL HISTORY'}</span>
           <h1>Saved reviews</h1>
-          <p>Reviews are stored locally until you delete them. Up to 20 most recent runs are shown.</p>
+          <p>{isSharedDemo ? 'Reports are visible to every visitor and can be deleted by anyone.' : 'Reviews are stored in your local SQLite database until you delete them.'}</p>
         </div>
         <Link className="button button-primary" href="/checks/new">New review <span aria-hidden="true">→</span></Link>
       </div>
@@ -52,7 +53,7 @@ export default function SavedChecksPage() {
           <span className="spinner" />
           <div>
             <strong>Loading saved reviews</strong>
-            <p>Reading local review history from the API.</p>
+            <p>{isSharedDemo ? 'Reading shared demo history from the API.' : 'Reading local review history from the API.'}</p>
           </div>
         </div>
       )}

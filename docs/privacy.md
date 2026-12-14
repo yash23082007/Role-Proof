@@ -16,6 +16,8 @@ When a user supplies a URL and `URL_FETCH_ENABLED=true`, the API makes a bounded
 
 The report page includes a delete action that removes the run and related claims, sources, and findings from SQLite. JSON/CSV exports are downloaded to the user's device and are outside the app's deletion control.
 
-## Hosted deployments
+## Hosted shared demo
 
-No public service is configured. A hosted version would need a revised notice describing the actual provider, region, retention period, subprocessors, access controls, and deletion behavior before accepting user data.
+The optional Render/Vercel setup is an account-free shared demo. Every visitor can access, change, export, and delete every saved report. The API stores reports in SQLite on the configured Render persistent disk. The app does not encrypt that database or provide per-user access controls. Use synthetic examples only; do not submit personal, confidential, identity, financial, or credential data. Removing the Render service or disk removes saved reports.
+
+Before accepting real user data, publish a deployment-specific notice describing the actual provider, region, retention period, subprocessors, access controls, and deletion behavior.

@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: roleproof-api
+    runtime: docker
+    plan: starter
+    dockerContext: .
+    dockerfilePath: ./services/api/Dockerfile
+    healthCheckPath: /api/health
+    disk:
+      name: roleproof-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: ROLEPROOF_DB
+        value: /data/roleproof.sqlite3
+      - key: ROLEPROOF_ALLOWED_HOSTS
+        value: roleproof-api.onrender.com,localhost,127.0.0.1,[::1],api
+      - key: ROLEPROOF_CORS_ORIGINS
+        sync: false
+      - key: URL_FETCH_ENABLED
+        value: "false"

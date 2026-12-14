@@ -46,8 +46,9 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="RoleProof", version="0.1.0", description="Evidence-first opportunity review API", lifespan=lifespan)
 allowed_origins = [x.strip() for x in os.getenv("ROLEPROOF_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000").split(",") if x.strip()]
+allowed_hosts = [x.strip() for x in os.getenv("ROLEPROOF_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1],api").split(",") if x.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=allowed_origins, allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Content-Type"])
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]", "api"])
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 rate_lock = threading.Lock()
 rate_buckets: dict[str, list[float]] = {}
 

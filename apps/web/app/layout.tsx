@@ -8,5 +8,6 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <html lang="en"><body><AppHeader/>{children}<footer className="site-footer"><span>RoleProof · Evidence before labels</span><span>Local pilot · Synthetic demo data</span></footer></body></html>;
+  const isSharedDemo = process.env.NEXT_PUBLIC_SHARED_DEMO === 'true';
+  return <html lang="en"><body><AppHeader/>{isSharedDemo && <div className="demo-banner" role="note"><span>SHARED DEMO</span><p>Reports are visible to everyone and may be deleted by anyone. Do not enter personal or confidential information.</p></div>}{children}<footer className="site-footer"><span>RoleProof · Evidence before labels</span><span>{isSharedDemo ? 'Shared demo · Do not submit sensitive data' : 'Local pilot · Synthetic demo data'}</span></footer></body></html>;
 }

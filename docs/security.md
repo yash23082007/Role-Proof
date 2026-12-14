@@ -1,6 +1,6 @@
 # Security controls and operating boundary
 
-The app is a local single-user demonstration. Keep its services on loopback. Do not publish the unauthenticated API or web app on a public network.
+The local app is a single-user demonstration and should stay on loopback. An optional hosted setup is described in `deployment.md`; it is a shared demo only, with no login or per-user authorization. Anyone can read, alter, export, or delete saved reports. Use synthetic data only and do not submit personal or confidential material.
 
 ## Implemented controls
 

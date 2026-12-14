@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import ArtifactInput, { type ArtifactForm } from './ArtifactInput';
 import ClaimTable from './ClaimTable';
 import EmptyState from './EmptyState';
@@ -13,6 +14,7 @@ import { formatDate, stateLabel } from '../lib/formatters';
 import type { Report, Source } from '../lib/schemas';
 
 export default function ReviewWorkspace({ mode = 'create', initialText = '', checkId }: { mode?: 'create' | 'demo'; initialText?: string; checkId?: string }) {
+  const router = useRouter();
   const [report, setReport] = useState<Report | null>(null);
   const [busy, setBusy] = useState(false);
   const [progressStage, setProgressStage] = useState('');
@@ -65,7 +67,7 @@ export default function ReviewWorkspace({ mode = 'create', initialText = '', che
     try {
       const result = await createCheck({ text: form.text, listing_url: form.listingUrl, source_urls: form.sourceUrls.split(/[\n,]+/).map(x => x.trim()).filter(Boolean).slice(0, 3), files: form.files });
       setReport(result);
-      window.history.replaceState({}, '', `/checks/${encodeURIComponent(result.id)}`);
+      router.replace(`/checks/${encodeURIComponent(result.id)}`);
       if (result.status === 'running') await waitForRun(result.id, value => { setReport(value); setProgressStage(value.stage); });
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'The review could not be created. Please try again.'); }
     finally { setBusy(false); setProgressStage(''); }
@@ -79,7 +81,7 @@ export default function ReviewWorkspace({ mode = 'create', initialText = '', che
 
   const remove = async () => {
     if (!report) return;
-    try { await deleteCheck(report.id); setReport(null); setDeleted(true); window.history.replaceState({}, '', mode === 'demo' ? '/demo' : '/checks/new'); }
+    try { await deleteCheck(report.id); setReport(null); setDeleted(true); router.replace(mode === 'demo' ? '/demo' : '/checks/new'); }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not delete this review.'); }
   };
 
