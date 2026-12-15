@@ -38,6 +38,15 @@ def test_no_fee_statement_is_not_flagged_as_payment_request(client):
     assert payment[0]["state"] == "consistent"
 
 
+def test_no_application_fee_does_not_hide_a_deposit_request(client):
+    response = client.post(
+        "/api/checks",
+        json={"text": "No application fee is charged, but a refundable deposit of Rs 2,500 is requested."},
+    )
+    payment = next(item for item in response.json()["findings"] if item["rule_id"] == "R-PAYMENT-01")
+    assert payment["state"] == "attention"
+
+
 def test_claim_edit_recalculates_findings_and_delete_removes_run(client):
     created = client.post("/api/checks", json={"text": "A Product Design Intern role. No application fee is required."}).json()
     changed = client.patch(f"/api/checks/{created['id']}/claims", json={"label": "Payment / fee language", "value": "A ₹2,000 refundable deposit is requested before onboarding"})
@@ -51,11 +60,11 @@ def test_claim_edit_recalculates_findings_and_delete_removes_run(client):
 
 def test_url_guards_reject_credentials_nonstandard_ports_and_private_ips():
     with pytest.raises(ValueError):
-        rp.validate_url("http://user:password@example.com/")
+        security.validate_url("http://user:password@example.com/")
     with pytest.raises(ValueError):
-        rp.validate_url("http://example.com:8080/")
+        security.validate_url("http://example.com:8080/")
     with pytest.raises(ValueError):
-        rp.public_addresses("127.0.0.1", 80)
+        security.public_addresses("127.0.0.1", 80)
     assert "token=secret" not in rp.report_url("https://example.com/job?token=secret&ref=careers")
     assert "user:pass" not in rp.report_url("https://user:pass@example.com/job")
 
@@ -63,7 +72,7 @@ def test_url_guards_reject_credentials_nonstandard_ports_and_private_ips():
 def test_redirect_to_loopback_is_rejected_before_second_fetch(monkeypatch):
     calls = []
     def fake_fetch(url, *args, **kwargs):
-        _, host, _, _ = rp.validate_url(url)
+        _, host, _, _ = security.validate_url(url)
         if host == "127.0.0.1":
             raise ValueError("Private, local, and reserved network addresses are blocked")
         calls.append(url)
@@ -101,6 +110,11 @@ def test_disallowed_origin_and_oversized_request_are_rejected(client):
     assert response.status_code == 403
     oversized = client.post("/api/checks", content=b" " * (151 * 1024), headers={"Content-Type": "application/json", "Content-Length": str(151 * 1024)})
     assert oversized.status_code == 413
+
+
+def test_legacy_files_path_uses_upload_body_limit():
+    assert rp._request_body_limit("/api/checks/files") == 16 * 1024 * 1024
+    assert rp._request_body_limit("/api/checks") == 150 * 1024
 
 
 def test_upload_size_and_file_type_limits(client):
@@ -192,6 +206,129 @@ def test_safe_fetch_rejects_mixed_public_and_private_dns_answers(monkeypatch):
     import socket
     public = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
     private = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.8", 443))
-    monkeypatch.setattr(rp.socket, "getaddrinfo", lambda *args, **kwargs: [public, private])
+    monkeypatch.setattr(security.socket, "getaddrinfo", lambda *args, **kwargs: [public, private])
     with pytest.raises(ValueError, match="Private"):
-        rp.public_addresses("company.example", 443)
+        security.public_addresses("company.example", 443)
+
+
+def test_repeated_text_reviews_succeed_in_same_database(client):
+    first = client.post("/api/v1/checks", json={"text": "Northstar Labs is hiring a Product Design Intern."})
+    second = client.post("/api/v1/checks", json={"text": "Northstar Labs is hiring a Data Science Intern."})
+    assert first.status_code == 202 and second.status_code == 202
+    first_report = client.get(f"/api/v1/runs/{first.json()['id']}").json()
+    second_report = client.get(f"/api/v1/runs/{second.json()['id']}").json()
+    assert first_report["status"] == "completed"
+    assert second_report["status"] == "completed"
+    assert first_report["sources"][0]["id"] != second_report["sources"][0]["id"]
+    assert first_report["source_count"] == 1
+    assert second_report["source_count"] == 1
+
+
+def test_multi_file_upload_preserves_source_provenance_and_cross_document_conflicts(client):
+    files = [
+        ("files", ("offer-a.txt", b"Northstar Labs is hiring a Design Intern. Stipend: Rs 35,000 per month.", "text/plain")),
+        ("files", ("offer-b.txt", b"Northstar Labs is hiring a Design Intern. Stipend: Rs 50,000 per month.", "text/plain")),
+    ]
+    created = client.post("/api/v1/checks/upload", data={"text": "Recruiter note from Maya."}, files=files)
+    assert created.status_code == 202
+    report = client.get(f"/api/v1/runs/{created.json()['id']}").json()
+    assert report["status"] == "completed"
+    assert report["source_count"] == 3
+    assert len(report["sources"]) == 3
+    filenames = {s["filename"] for s in report["sources"] if s["filename"]}
+    assert filenames == {"offer-a.txt", "offer-b.txt"}
+    conflict = next(item for item in report["findings"] if item["rule_id"] == "R-CONFLICT-01")
+    assert "offer-a.txt" in conflict["evidence"] and "offer-b.txt" in conflict["evidence"]
+    assert conflict["source_id"] in {s["id"] for s in report["sources"]}
+    edited = client.patch(
+        f"/api/v1/checks/{created.json()['id']}/claims/company",
+        json={"value": "Northstar Labs Ltd"},
+    ).json()
+    conflict_after_edit = next(item for item in edited["findings"] if item["rule_id"] == "R-CONFLICT-01")
+    assert "offer-a.txt" in conflict_after_edit["evidence"]
+    assert "offer-b.txt" in conflict_after_edit["evidence"]
+
+
+def test_equivalent_compensation_formats_are_not_reported_as_conflicts():
+    findings = rp.compare_source_claims([
+        {"id": "offer-a", "label": "Offer A", "text": "Stipend: ₹35,000 per month"},
+        {"id": "offer-b", "label": "Offer B", "text": "Stipend: INR 35000 monthly"},
+    ])
+    assert not any(item["rule_id"] == "R-CONFLICT-01" for item in findings)
+
+
+def test_reanalyze_runs_against_requested_run_id(client):
+    created = client.post("/api/v1/checks", json={"text": "Northstar Labs is hiring a Designer."}).json()
+    run_id = created["id"]
+    rerun = client.post(
+        f"/api/v1/checks/{run_id}/analyze",
+        json={"text": "Northstar Labs is hiring a Designer. A Rs 2,500 deposit is requested."},
+    )
+    assert rerun.status_code == 202
+    assert rerun.json()["id"] == run_id
+    updated = client.get(f"/api/v1/runs/{run_id}").json()
+    assert updated["status"] == "completed"
+    assert any(item["rule_id"] == "R-PAYMENT-01" and item["state"] == "attention" for item in updated["findings"])
+
+
+def test_claim_edit_preserves_original_value_and_report_url_drops_query(client):
+    assert rp.report_url("https://user:pass@example.com/jobs?token=abc&ref=x") == "https://example.com/jobs"
+    created = client.post("/api/v1/checks", json={"text": "Northstar Labs is hiring a Designer. Stipend: $3,000 per month."}).json()
+    run_id = created["id"]
+    edited = client.patch(f"/api/v1/checks/{run_id}/claims/compensation", json={"value": "$3,500 per month"}).json()
+    comp = next(c for c in edited["claims"] if c["label"] == "Compensation")
+    assert comp["value"] == "$3,500 per month"
+    assert comp["original_value"] == "$3,000 per month"
+    assert comp["edited_at"]
+
+
+def test_list_checks_supports_search_pagination_and_total_header(client):
+    client.post("/api/v1/checks", json={"text": "Alpha Corp is hiring an Engineer."})
+    client.post("/api/v1/checks", json={"text": "Beta Studios is hiring an Intern."})
+    page = client.get("/api/v1/checks?limit=1&offset=0")
+    assert page.status_code == 200
+    assert len(page.json()) == 1
+    assert page.headers["X-Total-Count"] == "2"
+    search = client.get("/api/v1/checks?q=Beta")
+    assert search.status_code == 200
+    assert len(search.json()) == 1
+
+
+def test_streamed_request_without_content_length_is_bounded(client):
+    def large_stream():
+        for _ in range(200):
+            yield b"x" * 1024
+
+    response = client.post("/api/v1/checks", content=large_stream(), headers={"Content-Type": "application/json"})
+    assert response.status_code == 413
+
+
+def test_mixed_payment_denial_and_deposit_in_same_sentence_is_flagged(client):
+    text = "Northstar Labs is hiring. No application fee is required, but a refundable equipment deposit of ₹2,000 is requested before onboarding."
+    created = client.post("/api/v1/checks", json={"text": text}).json()
+    report = client.get(f"/api/v1/runs/{created['id']}").json()
+    payment = next(item for item in report["findings"] if item["rule_id"] == "R-PAYMENT-01")
+    assert payment["state"] == "attention"
+
+
+def test_equivalent_currency_formats_do_not_trigger_false_conflict(client):
+    files = [
+        ("files", ("doc-a.txt", b"Northstar Labs is hiring a Design Intern. Stipend: \xe2\x82\xb935,000 per month.", "text/plain")),
+        ("files", ("doc-b.txt", b"Northstar Labs is hiring a Design Intern. Stipend: 35000 INR/month.", "text/plain")),
+    ]
+    created = client.post("/api/v1/checks/upload", files=files).json()
+    report = client.get(f"/api/v1/runs/{created['id']}").json()
+    assert not any(item["rule_id"] == "R-CONFLICT-01" for item in report["findings"])
+
+
+def test_fair_share_extraction_prevents_large_first_artifact_from_starving_second(client):
+    large_first = "Northstar Labs is hiring a Design Intern. " + ("padding " * 3800)
+    files = [
+        ("files", ("large.txt", large_first.encode("utf-8"), "text/plain")),
+        ("files", ("second.txt", b"Stipend: Rs 40,000 per month. Contact: hr@northstar.example", "text/plain")),
+    ]
+    created = client.post("/api/v1/checks/upload", files=files).json()
+    report = client.get(f"/api/v1/runs/{created['id']}").json()
+    claims_by_label = {c["label"]: c["value"] for c in report["claims"]}
+    assert "40,000" in claims_by_label["Compensation"]
+    assert "hr@northstar.example" in claims_by_label["Contact email"]

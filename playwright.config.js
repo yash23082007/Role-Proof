@@ -1,4 +1,8 @@
+const path = require('node:path');
+const os = require('node:os');
 const { defineConfig, devices } = require('@playwright/test');
+
+const e2eDbPath = path.join(os.tmpdir(), `roleproof-e2e-${process.pid}.sqlite3`);
 
 module.exports = defineConfig({
   testDir: './apps/web/tests',
@@ -16,7 +20,7 @@ module.exports = defineConfig({
     {
       command: 'python -m uvicorn services.api.app.main:app --host 127.0.0.1 --port 8100',
       url: 'http://127.0.0.1:8100/api/health',
-      env: { ROLEPROOF_CORS_ORIGINS: 'http://127.0.0.1:3100' },
+      env: { ROLEPROOF_CORS_ORIGINS: 'http://127.0.0.1:3100', ROLEPROOF_DB: e2eDbPath },
       reuseExistingServer: false,
       timeout: 60_000,
     },

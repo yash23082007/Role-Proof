@@ -1,15 +1,21 @@
 import type { Finding } from "../lib/schemas";
-import { findingTone, stateLabel } from "../lib/formatters";
+import { findingTone, ruleMeta, stateLabel } from "../lib/formatters";
 
 export default function FindingCard({
   finding,
+  sourceLabel,
   onEvidence,
 }: {
   finding: Finding;
-  onEvidence: (id: string | null) => void;
+  sourceLabel?: string;
+  onEvidence: (id: string, highlight?: string) => void;
 }) {
+  const meta = ruleMeta(finding.rule_id);
   return (
-    <article className={`finding-card tone-${findingTone(finding.state)}`}>
+    <article
+      className={`finding-card tone-${findingTone(finding.state)}`}
+      data-rule-id={finding.rule_id}
+    >
       <div className="finding-top">
         <span className="state-pill">{stateLabel(finding.state)}</span>
         <code>{finding.rule_id}</code>
@@ -17,12 +23,28 @@ export default function FindingCard({
       <h3>{finding.title}</h3>
       <p>{finding.explanation}</p>
       <blockquote>{finding.evidence}</blockquote>
-      <button
-        className="inline-link"
-        onClick={() => onEvidence(finding.source_id)}
-      >
-        View evidence source <span aria-hidden="true">↗</span>
-      </button>
+      <div className="finding-actions">
+        {finding.source_id ? (
+          <button
+            type="button"
+            className="inline-link"
+            onClick={() => onEvidence(finding.source_id!, finding.evidence)}
+          >
+            Trace in {sourceLabel || "source"} <span aria-hidden="true">↗</span>
+          </button>
+        ) : (
+          <span className="tiny-note">No direct source excerpt linked</span>
+        )}
+      </div>
+      <details className="rule-trace">
+        <summary>Why this fired</summary>
+        <dl className="trace-grid">
+          <dt>Rule</dt>
+          <dd><code>{finding.rule_id}</code> · {meta.trigger}</dd>
+          <dt>Does not imply</dt>
+          <dd>{meta.doesNotImply}</dd>
+        </dl>
+      </details>
     </article>
   );
 }

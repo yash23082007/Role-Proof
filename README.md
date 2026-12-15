@@ -2,6 +2,16 @@
 
 RoleProof is an evidence-first workspace for reviewing job and internship opportunities. It organizes claims from supplied messages and documents, compares a bounded set of public pages, highlights inconsistencies, and keeps unanswered questions visible. It does not decide whether an employer or opportunity is fraudulent.
 
+## Using RoleProof
+
+1. Open `/demo` to explore a fictional report, or `/checks/new` to start your own review.
+2. Paste a listing, recruiter message, or offer details. You can also attach a PDF, UTF-8 text file, PNG, or JPEG.
+3. Optionally add public source URLs. Retrieval is off by default; paste relevant page text instead if it is disabled.
+4. Review the extracted claims, findings, source records, and unresolved questions. Edit claims when extraction needs correction; findings recalculate from the saved evidence.
+5. Export the report as JSON or CSV, or delete it from local history when finished.
+
+Treat the report as a traceable second look, not a safety verdict. Verify important details through an independently found official channel.
+
 ## Run locally
 
 Requirements: Python 3.12+, Node.js 20+, and npm. No account, model API key, paid search provider, or hosted service is required.

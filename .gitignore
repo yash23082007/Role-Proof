@@ -16,3 +16,7 @@ playwright-report/
 apps/web/.next/
 apps/web/next-env.d.ts.tmp
 coverage/
+
+# Preserve the local nested starter checkout without tracking it in this repository.
+my-app/
+next-app/

@@ -1,6 +1,8 @@
 import re
+import unicodedata
 import uuid
 from urllib.parse import urlsplit
+from typing import Any
 
 from ..ingestion.normalize_text import extract_claims
 
@@ -15,6 +17,35 @@ def host_domain(value: str) -> str:
     except ValueError:
         return ""
 
+
+def source_comparison_inputs(sources: list[dict[str, Any]]) -> list[dict[str, str]]:
+    return [
+        {
+            "id": source["id"],
+            "text": source["excerpt"],
+            "label": source.get("filename") or source.get("url") or "Supplied text",
+        }
+        for source in sources
+        if source.get("excerpt")
+    ]
+
+
+def normalize_claim_value(label: str, value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", value).casefold()
+    if label == "Compensation":
+        has_inr = bool(re.search(r"₹|\b(?:inr|rupees?)\b|\brs\.?(?=\s|\d|$)", normalized))
+        normalized = re.sub(r"₹|\b(?:inr|rupees?)\b|\brs\.?(?=\s|\d|$)", " ", normalized)
+        normalized = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", normalized)
+        normalized = re.sub(r"(?:\bmonthly\b|\bper\s+month\b|/\s*month\b)", " per month ", normalized)
+        normalized = re.sub(r"(?:\bannually\b|\bannual\b|\byearly\b|\bper\s+(?:year|annum)\b|/\s*year\b)", " per year ", normalized)
+        if has_inr:
+            normalized = f"{normalized} inr"
+    elif label == "Location / work mode":
+        normalized = re.sub(r"\bbangalore\b", "bengaluru", normalized)
+        normalized = re.sub(r"\bon[\s-]+site\b", "onsite", normalized)
+    return re.sub(r"\s+", " ", normalized).strip(" .,:;")
+
+
 def build_findings(claims: list[dict[str, str]], source_ids: list[str]) -> list[dict[str, str]]:
     c = {item["label"]: item["value"] for item in claims}
     refs = {item["label"]: item.get("artifact_id") for item in claims}
@@ -25,12 +56,24 @@ def build_findings(claims: list[dict[str, str]], source_ids: list[str]) -> list[
     fee = c.get("Payment / fee language", "")
     if fee != "Not found in supplied text" and fee:
         fee_parts = [part.strip() for part in re.split(r"[·\n]+|(?<=[.!?])\s+", fee) if part.strip()]
-        denied_parts = [part for part in fee_parts if re.search(r"no\s+(?:application|registration|training)\s+fee|no payment|no\s+fee", part, re.I)]
-        denial = bool(fee_parts) and len(denied_parts) == len(fee_parts)
-        ask = any(re.search(r"request(?:ed)?|\bpay\b|deposit|transfer|send|payment|charge|fee\s+(?:is\s+)?(?:required|of)|₹|\$|\bINR\b", part, re.I) and not re.search(r"no\s+(?:application|registration|training)\s+fee|no payment|no\s+fee", part, re.I) for part in fee_parts)
+        denial_patterns = (
+            r"\bno\s+(?:(?:application|registration|training)\s+)?fees?\b(?:\s+(?:is|are)\s+(?:required|charged|requested))?",
+            r"\b(?:application|registration|training)\s+fees?\s+(?:is\s+|are\s+)?not\s+(?:required|charged|requested)\b",
+            r"\bno\s+payment\b",
+            r"\bno\s+obligation\s+to\s+pay\b",
+        )
+        denied = any(re.search(pattern, fee, re.I) for pattern in denial_patterns)
+        request_text = fee
+        for pattern in denial_patterns:
+            request_text = re.sub(pattern, " ", request_text, flags=re.I)
+        ask = bool(re.search(
+            r"\b(?:request(?:ed)?|pay|deposit|transfer|send|payment|charge|fee)\b|₹|\$|\bINR\b|\bRs\.?\b",
+            request_text,
+            re.I,
+        ))
         if ask:
             findings.append(finding("R-PAYMENT-01", "attention", "A payment or deposit is mentioned", "The supplied text includes a payment-related request. Verify any fee through an independently found official channel before paying.", fee, ref("Payment / fee language")))
-        elif denial:
+        elif denied and fee_parts:
             findings.append(finding("R-PAYMENT-01", "consistent", "The text says no application fee is required", "This statement comes from the supplied material and has not been independently verified.", fee, ref("Payment / fee language")))
     contact = c.get("Contact email", "")
     email_doms = list(dict.fromkeys(re.findall(r"@([^\s;>]+)", contact.lower()))) if contact != "Not found in supplied text" else []
@@ -57,6 +100,7 @@ def finding(rule: str, state: str, title: str, explanation: str, evidence: str, 
 
 def compare_source_claims(artifacts: list[dict[str, str]]) -> list[dict[str, str | None]]:
     comparisons: list[dict[str, str | None]] = []
+    labels_by_id = {artifact["id"]: artifact.get("label") or artifact["id"] for artifact in artifacts}
     for label in ("Company", "Location / work mode", "Compensation", "Application deadline"):
         observed: list[tuple[str, str]] = []
         for artifact in artifacts:
@@ -66,12 +110,14 @@ def compare_source_claims(artifacts: list[dict[str, str]]) -> list[dict[str, str
         distinct = []
         seen: set[str] = set()
         for source_id, value in observed:
-            normalized = re.sub(r"\s+", " ", value.casefold().strip(" .,:;"))
+            normalized = normalize_claim_value(label, value)
             if normalized not in seen:
                 seen.add(normalized)
                 distinct.append((source_id, value))
         if len(distinct) > 1:
             first_source, first_value = distinct[0]
             second_source, second_value = distinct[1]
-            comparisons.append(finding("R-CONFLICT-01", "conflict", f"{label} differs across supplied sources", "The sources contain different extracted values for this detail. Check both excerpts and confirm which, if either, is current.", f"{first_source}: {first_value} · {second_source}: {second_value}", second_source))
+            first_name = labels_by_id.get(first_source, first_source)
+            second_name = labels_by_id.get(second_source, second_source)
+            comparisons.append(finding("R-CONFLICT-01", "conflict", f"{label} differs across supplied sources", "The sources contain different extracted values for this detail. Check both excerpts and confirm which, if either, is current.", f"{first_name}: {first_value} · {second_name}: {second_value}", second_source))
     return comparisons

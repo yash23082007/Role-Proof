@@ -1,4 +1,4 @@
-from fastapi import File, HTTPException, UploadFile
+from fastapi import HTTPException, UploadFile
 from ..config import MAX_FILE, MAX_TEXT
 from .extract_pdf import extract_pdf
 from .extract_image import extract_image
