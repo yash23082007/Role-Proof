@@ -32,7 +32,7 @@ test('synthetic review can be inspected, corrected, exported, and deleted', asyn
 
   await page.getByRole('button', { name: 'Review receipt' }).click();
   await expect(page.getByRole('dialog', { name: 'Opportunity Review File' })).toBeVisible();
-  await expect(page.getByText('NOT A FRAUD VERDICT')).toBeVisible();
+  await expect(page.getByText('NOT A FRAUD VERDICT', { exact: true })).toBeVisible();
   await expect(page.getByText('m***@gmail.com')).toBeVisible();
   await page.keyboard.press('Escape');
 
@@ -79,10 +79,10 @@ test('repeat text reviews, file upload provenance, source-fetch failure, drawer 
   await page.getByRole('button', { name: /Create evidence review/ }).click();
 
   await expect(page.getByRole('heading', { name: 'Compensation differs across supplied sources' })).toBeVisible();
-  await expect(page.getByRole('button', { name: /offer-one\.txt/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: /offer-two\.txt/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^offer-one\.txt/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^offer-two\.txt/ })).toBeVisible();
 
-  await page.getByRole('button', { name: /offer-one\.txt/ }).click();
+  await page.getByRole('button', { name: /^offer-one\.txt/ }).click();
   await expect(page.getByRole('dialog', { name: 'Evidence details' })).toBeVisible();
   const closeEvidence = page.getByRole('button', { name: 'Close evidence' });
   await expect(closeEvidence).toBeFocused();
