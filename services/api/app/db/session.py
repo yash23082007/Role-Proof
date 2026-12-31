@@ -74,6 +74,8 @@ def init_db(db_path: Path | None = None) -> None:
         CREATE INDEX IF NOT EXISTS idx_findings_run_id ON findings(run_id);
         CREATE INDEX IF NOT EXISTS idx_feedback_run_id ON feedback(run_id);
         """)
+        _ensure_column(db, "runs", "owner", "TEXT NOT NULL DEFAULT ''")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_runs_owner_date ON runs(owner,created_at)")
         _ensure_column(db, "claims", "original_value", "TEXT")
         _ensure_column(db, "claims", "edited_at", "TEXT")
         db.execute("UPDATE claims SET original_value = value WHERE original_value IS NULL")

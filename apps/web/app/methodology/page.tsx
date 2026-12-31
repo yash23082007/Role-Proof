@@ -1,5 +1,144 @@
+'use client';
+import { useState } from 'react';
 import Link from 'next/link';
-
-export default function MethodologyPage() {
-  return <main className="page-shell info-page"><span className="eyebrow">METHODOLOGY · VERSION 0.1.0</span><h1>Show the work behind the review.</h1><p className="info-lede">RoleProof applies a small set of transparent rules to supplied text and a bounded set of public pages. It reports evidence and uncertainty; it does not decide whether an opportunity is fraudulent.</p><div className="method-layout"><article><h2>What happens in a check</h2><ol><li><strong>Extract.</strong> Text patterns collect a fixed set of claims, such as employer, role, compensation, deadline, application URL, contact email, and fee language.</li><li><strong>Retrieve.</strong> If you provide a public URL, the API validates it and makes limited read-only requests. Redirects and destination addresses are checked at each step.</li><li><strong>Compare.</strong> Deterministic rules can highlight payment language, personal email providers, differing contact and application domains, broad promises, and conflicting values across supplied sources.</li><li><strong>Preserve provenance.</strong> Findings show a rule identifier and supporting text. Source records show what was supplied or retrieved and when.</li><li><strong>Keep unknowns visible.</strong> Inaccessible pages and unconfirmed identities remain open questions. Missing evidence is not treated as proof.</li></ol></article><aside className="method-aside"><h2>Interpretation</h2><p>A payment mention, domain difference, or personal email can have legitimate explanations. Use each item as a reason to check through an independent official channel.</p><p>No probability or fraud score is produced. No machine-learning model is enabled in this release.</p><Link href="/checks/new">Review an opportunity →</Link></aside></div><div className="rules-grid"><div><span>R-PAYMENT-01</span><h3>Payment language</h3><p>Highlights an apparent request for payment or deposit, while distinguishing explicit no-fee statements.</p></div><div><span>R-DOMAIN-01</span><h3>Domain difference</h3><p>Shows when supplied email and application domains differ. Agencies and separate systems can be legitimate.</p></div><div><span>R-CONFLICT-01</span><h3>Conflicting details</h3><p>Compares selected extracted values across artifacts and links the observation to its source.</p></div><div><span>R-AUTH-01</span><h3>Authorization open</h3><p>Reminds users that supplied materials alone do not establish recruiter authorization.</p></div></div></main>;
+import { ruleMeta } from '../../lib/formatters';
+const rules = ['CONFLICT', 'PAYMENT', 'DOMAIN', 'EMAIL', 'PROMISE', 'SOURCE', 'AUTH', 'SCOPE'];
+const headings = [
+  'What gets extracted',
+  'Rule catalog',
+  'Source records',
+  'Limits of the review',
+  'Unresolved questions',
+];
+export default function Methodology() {
+  const [active, setActive] = useState('CONFLICT');
+  const id = 'R-' + active + '-01',
+    meta = ruleMeta(id);
+  return (
+    <main>
+      <div className="dark mast">
+        <div className="wrap between">
+          <div>
+            <small>Methodology · Version 0.1.0</small>
+            <h1>How RoleProof examines evidence without guessing.</h1>
+            <p>
+              RoleProof uses text patterns and a fixed set of rules. It does not predict fraud or assign
+              a safety score.
+            </p>
+          </div>
+          <code className="mast-key">
+            11 CLAIM FIELDS
+            <br />8 REVIEW RULES
+            <br />0 FRAUD SCORES
+          </code>
+        </div>
+      </div>
+      <div className="wrap content method">
+        <aside className="paper pad tint">
+          <small>Index of principles</small>
+          {headings.map((h, i) => (
+            <a key={h} href={'#section-' + i}>
+              0{i + 1}. {h}
+            </a>
+          ))}
+        </aside>
+        <article className="stack">
+          <section id="section-0">
+            <small>01 · Extraction</small>
+            <h2>What gets extracted from supplied materials</h2>
+            <p>
+              Text and supported files are checked for eleven fields. Inspect the source and correct a
+              value if the extractor misses something.
+            </p>
+            <div className="fields">
+              {[
+                'Company',
+                'Role title',
+                'Location',
+                'Work mode',
+                'Compensation',
+                'Deadline',
+                'Application URL',
+                'Contact email',
+                'Payment terms',
+                'Experience',
+                'Major promise',
+              ].map((name, i) => (
+                <code className="paper tint" key={name}>
+                  {String(i + 1).padStart(2, '0')}. {name}
+                </code>
+              ))}
+            </div>
+          </section>
+          <section className="ruled" id="section-1">
+            <small>02 · Interactive rule catalog</small>
+            <h2>How rule IDs work</h2>
+            <p>Choose a rule to see what triggers it and what the result can establish.</p>
+            <div className="filters">
+              {rules.map((rule) => (
+                <button key={rule} aria-pressed={rule === active} onClick={() => setActive(rule)}>
+                  {rule}
+                </button>
+              ))}
+            </div>
+            <div className="paper pad">
+              <code>{id}</code>
+              <h3>{meta.trigger}</h3>
+              <p className="note">{meta.doesNotImply}</p>
+            </div>
+          </section>
+          <section id="section-2" className="ruled">
+            <small>03 · Provenance</small>
+            <h2>Source records &amp; origin labels</h2>
+            <p>
+              Each source record identifies supplied text, an uploaded document or a public URL. Page
+              retrieval is optional. Failed requests leave a record of what could not be checked.
+              Excerpts cover up to 500 characters, so some extracted details may fall outside the visible
+              text.
+            </p>
+          </section>
+          <section id="section-3" className="ruled">
+            <small>04 · Limits of the review</small>
+            <h2>What RoleProof establishes and what remains unverified</h2>
+            <div className="paper ledger compare">
+              <div className="tint">
+                <strong>What RoleProof records</strong>
+                <strong>What it cannot prove</strong>
+              </div>
+              <div>
+                <span>Different compensation amounts or dates</span>
+                <span>Which terms are current</span>
+              </div>
+              <div>
+                <span>Email and application domains</span>
+                <span>Who is authorized to recruit</span>
+              </div>
+              <div>
+                <span>Pre-start fee or deposit language</span>
+                <span>Intent or overall safety</span>
+              </div>
+            </div>
+            <p>
+              Company names, locations, compensation and deadlines are compared across documents. A
+              difference may reflect a revision or an extraction error. Editing a claim recalculates
+              rules while retaining differences found in the original documents.
+            </p>
+            <p>
+              Public pages cannot establish ownership, recruiter authority or intent. A payment request
+              alone cannot establish wrongdoing.
+            </p>
+          </section>
+          <section id="section-4" className="ruled">
+            <small>05 · Follow-up</small>
+            <h2>Why unanswered questions stay visible</h2>
+            <p className="note">
+              Use the questions to confirm terms in writing and check identities through a contact you
+              locate independently.
+            </p>
+            <Link href="/demo">Explore a fictional report →</Link>
+          </section>
+        </article>
+      </div>
+    </main>
+  );
 }

@@ -13,8 +13,10 @@ services:
     envVars:
       - key: ROLEPROOF_DB
         value: /data/roleproof.sqlite3
-      - key: ROLEPROOF_ALLOWED_HOSTS
-        value: roleproof-api.onrender.com,localhost,127.0.0.1,[::1],api
+      - key: ROLEPROOF_ISOLATE_REVIEWS
+        value: "true"
+      - key: ROLEPROOF_SECURE_COOKIE
+        value: "true"
       - key: ROLEPROOF_CORS_ORIGINS
         sync: false
       - key: URL_FETCH_ENABLED

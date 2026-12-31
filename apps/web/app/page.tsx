@@ -1,16 +1,145 @@
 import Link from 'next/link';
-
+import { ArrowRight, FileText, Globe, FileSearch } from 'lucide-react';
+import EvidenceBoard from '../components/EvidenceBoard';
 const steps = [
-  { n: '01', title: 'Bring the details', text: 'Paste a listing or recruiter message, add a public link, or extract text from a document.' },
-  { n: '02', title: 'See the evidence', text: 'Review the claims, source trail, direct inconsistencies, and questions that remain open.' },
-  { n: '03', title: 'Decide for yourself', text: 'Correct extracted details, export the record, and verify important facts independently.' },
+  [
+    'Supply what you received',
+    'Paste a job listing, recruiter message or offer summary. Add up to three documents or screenshots.',
+  ],
+  [
+    'Inspect & correct claims',
+    'Check the employer, pay, dates and contact details against the originals. Correct anything the extractor missed.',
+  ],
+  [
+    'Trace rules & sources',
+    'Follow each finding to its rule and supporting excerpt. Compare different versions of the same offer.',
+  ],
+  [
+    'Carry open questions forward',
+    'Choose what to ask the recruiter and what to confirm through an independent channel.',
+  ],
 ];
-
-export default function HomePage() {
-  const isSharedDemo = process.env.NEXT_PUBLIC_SHARED_DEMO === 'true';
-  return <main><section className="hero page-shell"><div className="hero-copy"><div className="hero-kicker"><span className="kicker-dot"/> A CLEARER WAY TO CHECK AN OPPORTUNITY</div><h1>Know what you know.<br/><em>See what’s still unknown.</em></h1><p className="hero-lede">RoleProof brings job claims and public evidence together, so you can review an opportunity with more clarity and less guesswork.</p><div className="hero-actions"><Link className="button button-primary" href="/checks/new">{isSharedDemo ? 'Create a shared demo check' : 'Start a check'} <span aria-hidden="true">→</span></Link><Link className="button button-quiet" href="/demo">Explore the sample report <span aria-hidden="true">↗</span></Link></div><div className="trust-line"><span>✓</span> Evidence-led · Transparent rules · No fraud score</div></div><div className="hero-art" role="img" aria-label="Illustration of a structured evidence review"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="paper-card"><div className="paper-top"><span className="paper-dot"/><span className="paper-dot pale"/><span className="paper-dot pale"/><span className="paper-label">OPPORTUNITY REVIEW</span></div><div className="paper-title">Product Design Intern</div><div className="paper-company">Northstar Labs · Bengaluru</div><div className="paper-rule"/><div className="mini-row"><span>Stipend</span><b>₹35,000 / mo</b><i className="mini-check">✓</i></div><div className="mini-row"><span>Application</span><b>Company page</b><i className="mini-check">✓</i></div><div className="mini-row warn-row"><span>Recruiter contact</span><b>Different domain</b><i className="mini-alert">!</i></div><div className="paper-foot"><span>2 details to review</span><span>→</span></div></div><div className="float-chip chip-top"><span className="chip-mark">↗</span><span><b>Evidence linked</b><small>Source and excerpt</small></span></div><div className="float-chip chip-bottom"><span className="chip-mark chip-open">?</span><span><b>Still open</b><small>Authorization not checked</small></span></div><span className="hero-spark spark-one">✳</span><span className="hero-spark spark-two">·</span></div></section>
-    <section className="principle-band"><div className="page-shell principle-inner"><span className="principle-symbol">◎</span><p><strong>Unknown is not unsafe.</strong> A missing match or unusual detail is a prompt to verify, not a verdict.</p><Link href="/methodology">How we review evidence <span>→</span></Link></div></section>
-    <section className="how-section page-shell"><div className="section-intro"><span className="eyebrow">A PRACTICAL WORKSPACE</span><h2>Less scattered searching.<br/><em>More useful context.</em></h2><p>RoleProof helps you organize the details you already have, and keeps each conclusion tied to its source.</p></div><div className="steps-grid">{steps.map(step => <article className="step-card" key={step.n}><span className="step-number">{step.n}</span><h3>{step.title}</h3><p>{step.text}</p></article>)}</div></section>
-    <section className="bottom-cta page-shell"><div><span className="eyebrow">START WITH WHAT YOU HAVE</span><h2>A little more clarity<br/>goes a long way.</h2><p>Try a fictional example or review an opportunity using the details you choose to provide.</p></div><div className="bottom-actions"><Link className="button button-light" href="/demo">Explore sample review <span>→</span></Link><Link className="button button-outline-light" href="/checks/new">Create a check <span>↗</span></Link></div><div className="cta-decoration">✳</div></section>
-  </main>;
+export default function Home() {
+  return (
+    <main>
+      <section className="wrap hero pair">
+        <div className="intro">
+          <span className="kicker">Evidence before opportunity</span>
+          <h1>Before you say yes, know what you’re looking at.</h1>
+          <p className="lead">
+            Examine job listings, internship offers, and recruiter messages through structured claims,
+            verbatim excerpts, and unanswered questions.
+          </p>
+          <p className="note">
+            RoleProof never issues fraud scores or safety verdicts. It organizes what the supplied
+            documents actually support and highlights what still needs independent verification.
+          </p>
+          <div className="row actions">
+            <Link className="btn" href="/checks/new">
+              Review an opportunity
+            </Link>
+            <Link className="btn black" href="/demo#overview">
+              <FileSearch />
+              <span className="long">Open evidence lens</span>
+              <span className="short">Explore sample report</span>
+            </Link>
+          </div>
+        </div>
+        <EvidenceBoard />
+      </section>
+      <section className="band tint" id="how">
+        <div className="wrap">
+          <div className="between line-title">
+            <h2>Look closer. Follow the evidence. Know what remains unverified.</h2>
+            <p>
+              Four steps take you from the original message to a list of questions you can ask before
+              accepting an offer.
+            </p>
+          </div>
+          <div className="steps">
+            {steps.map(([title, body], i) => (
+              <article key={title}>
+                <span>0{i + 1}</span>
+                <h3>{title}</h3>
+                <p>{body}</p>
+              </article>
+            ))}
+          </div>
+        </div>
+      </section>
+      <section className="wrap band split">
+        <div>
+          <h2>Every claim stays anchored to its source.</h2>
+          <p className="lead">
+            Whether an opportunity arrives through a campus portal, an email or a screenshot, you can see
+            which details came from you and which came from public pages.
+          </p>
+        </div>
+        <div className="pair steps">
+          <article>
+            <h3>
+              <FileText /> Supported text &amp; files
+            </h3>
+            <p>Listings, recruiter messages and offer terms</p>
+            <p>PDF documents and UTF-8 text files</p>
+            <p>PNG and JPEG screenshots with OCR</p>
+            <p>Up to 3 attachments, 5 MB each</p>
+          </article>
+          <article>
+            <h3>
+              <Globe /> Optional public URL retrieval
+            </h3>
+            <p>
+              Retrieval is off by default. When enabled, RoleProof can read a limited set of public
+              pages. Ownership stays unverified. If a page is unavailable, you can paste its text
+              directly.
+            </p>
+          </article>
+        </div>
+      </section>
+      <section className="band tint">
+        <div className="wrap pair explain">
+          <article>
+            <h2>What can a finding tell you?</h2>
+            <p>
+              A personal email address, different domain or payment request can have an ordinary
+              explanation. Inspect the rule and its evidence before drawing a conclusion.
+            </p>
+            <Link href="/methodology">
+              Read the full methodology <ArrowRight />
+            </Link>
+          </article>
+          <article>
+            <h2>How are your reports stored?</h2>
+            <p>
+              Reports stay in the server’s SQLite database until deleted. Access depends on the server’s
+              history settings. You can export JSON or CSV files and remove saved reviews from history.
+            </p>
+            <Link href="/privacy">
+              Review privacy &amp; trust details <ArrowRight />
+            </Link>
+          </article>
+        </div>
+      </section>
+      <section className="band dark">
+        <div className="wrap between">
+          <div>
+            <small>Ready to examine</small>
+            <h2>Ready to examine an opportunity?</h2>
+            <p className="lead">
+              Start a review or inspect a fictional report to see how the evidence fits together.
+            </p>
+          </div>
+          <div className="row actions">
+            <Link className="btn" href="/checks/new">
+              Review an opportunity
+            </Link>
+            <Link className="btn outline" href="/demo">
+              Explore public demo
+            </Link>
+          </div>
+        </div>
+      </section>
+    </main>
+  );
 }

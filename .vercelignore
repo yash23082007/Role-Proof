@@ -1,0 +1,15 @@
+**/.env*
+**/.venv
+**/*.sqlite3*
+**/__pycache__
+**/.next*
+**/node_modules
+**/test-results
+**/playwright-report
+**/*.tsbuildinfo
+release/
+my-app/
+next-app/
+backend/
+frontend/
+data/

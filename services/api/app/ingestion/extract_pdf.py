@@ -5,7 +5,7 @@ def extract_pdf(content: bytes) -> tuple[str, str]:
     if not content.startswith(b"%PDF-"):
         raise ValueError("File does not have a PDF signature")
     try:
-        import fitz  # PyMuPDF is optional for the static prototype.
+        import fitz
     except ImportError:
         raise ValueError("PDF extraction is unavailable. Install the optional PyMuPDF dependency.") from None
     try:
@@ -19,5 +19,5 @@ def extract_pdf(content: bytes) -> tuple[str, str]:
     except Exception:
         raise ValueError("PDF could not be opened or is malformed") from None
     if not text.strip():
-        raise ValueError("No selectable PDF text was found. OCR is not configured in this local build.")
+        raise ValueError("No selectable PDF text was found. Upload a PNG or JPEG screenshot for OCR, or paste the text.")
     return text[:MAX_TEXT], f"PDF text extracted from {page_count} page(s)"

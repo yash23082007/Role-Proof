@@ -11,6 +11,7 @@ from services.api.app.core import security
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(rp, "rate_buckets", {})
     monkeypatch.setattr(rp, "DB_PATH", tmp_path / "test.sqlite3")
     rp.init_db()
     with TestClient(rp.app, base_url="http://localhost") as test_client:
@@ -332,3 +333,168 @@ def test_fair_share_extraction_prevents_large_first_artifact_from_starving_secon
     claims_by_label = {c["label"]: c["value"] for c in report["claims"]}
     assert "40,000" in claims_by_label["Compensation"]
     assert "hr@northstar.example" in claims_by_label["Contact email"]
+
+
+def test_pasted_sources_keep_conflicts_beyond_saved_excerpt_and_payment_request(client):
+    data = {
+        "text": "Acme Labs is hiring a Data Intern. No application fee is required. " + ("More details. " * 50) + "Stipend: $4000 per month.",
+        "recruiter_message": "A refundable deposit of $200 is required. Stipend: $2500 per month.",
+        "offer_details": "Location: Remote",
+    }
+    result = client.post("/api/v1/checks", json=data)
+    assert result.status_code == 202
+    path = "/api/v1/checks/" + result.json()["id"]
+    report = client.get(path).json()
+    assert [s["filename"] for s in report["sources"]] == ["Job listing", "Recruiter message", "Offer details"]
+    payment = next(f for f in report["findings"] if f["rule_id"] == "R-PAYMENT-01")
+    assert payment["state"] == "attention" and payment["source_id"] == report["sources"][1]["id"]
+    assert "$4000" not in report["sources"][0]["excerpt"]
+    updated = client.patch(path + "/claims/company", json={"value": "Acme Inc"}).json()
+    assert updated["updated_at"] > report["updated_at"]
+    assert any(f["state"] == "conflict" and "$4000" in f["evidence"] for f in updated["findings"])
+    assert any(q["topic"] == "Payment" for q in updated["questions"])
+    assert "Question,Payment" in client.get(path + "/export.csv").text
+    assert client.get("/api/v1/checks?q=Acme").json()[0]["company"] == "Acme Inc"
+
+
+def test_text_and_file_submission_respects_retrieval_opt_out(client, monkeypatch):
+    monkeypatch.setattr(rp, "URL_FETCH_ENABLED", True)
+    monkeypatch.setattr(rp, "fetch_public", lambda *_: pytest.fail("Should not fetch"))
+    response = client.post("/api/v1/checks/upload", files={"files": ("terms.txt", b"Role: Developer", "text/plain")},
+                           data={"offer_details": "Stipend: $3000", "listing_url": "https://example.com", "retrieve_urls": "false"})
+    assert response.status_code == 202
+    report = client.get("/api/v1/checks/" + response.json()["id"]).json()
+    assert report["source_count"] == 3
+    assert "not requested" in report["sources"][-1]["detail"]
+    assert client.post("/api/v1/checks", json={"text": "a" * 20000, "offer_details": "b" * 11000}).status_code == 422
+
+
+def test_unavailable_url_does_not_invent_a_company(client, monkeypatch):
+    monkeypatch.setattr(rp, "URL_FETCH_ENABLED", False)
+    result = client.post("/api/checks", json={"listing_url": "https://example.com"}).json()
+    assert not any(f["rule_id"] == "R-SOURCE-01" for f in result["findings"])
+    assert any(q["topic"] == "Sources" for q in result["questions"])
+
+
+def test_heading_and_stipend_in_prose_conflict_with_unpaid_trial(client):
+    report = client.post("/api/checks", json={
+        "text": "Northbridge Applied Labs — Junior Product Research Intern. Interns complete an unpaid six-week trial.",
+        "recruiter_message": "Selected interns receive a $2,400 monthly stipend from week one.",
+    }).json()
+    values = {claim["label"]: claim["value"] for claim in report["claims"]}
+    assert values["Company"] == "Northbridge Applied Labs"
+    assert values["Role title"] == "Junior Product Research Intern"
+    assert "unpaid" in values["Compensation"]
+    assert any(f["state"] == "conflict" and "$2,400" in f["evidence"] for f in report["findings"])
+
+
+def test_hosted_browser_history_is_isolated_across_routes(client, monkeypatch):
+    # An existing local report must remain invisible when switching to hosted mode.
+    local = client.post("/api/checks", json={"text": "Local Inc is hiring a Designer."}).json()
+    monkeypatch.setattr(rp, "isolate", True)
+    monkeypatch.setattr(rp, "secure_cookie", False)
+    assert client.get("/api/v1/checks").json() == []
+    assert client.get("/api/checks/" + local["id"]).status_code == 404
+    created = client.post("/api/v1/checks", json={"text": "Ohio Labs is hiring a Designer."})
+    assert "HttpOnly" in created.headers["set-cookie"]
+    run_id = created.json()["id"]
+    path = "/api/v1/checks/" + run_id
+    assert client.get(path).json()["status"] == "completed"
+    listed = client.get("/api/v1/checks?q=Ohio").json()
+    assert len(listed) == 1 and listed[0]["id"] == run_id
+    assert "owner" not in listed[0]
+    assert listed[0]["question_count"] == len(client.get(path).json()["questions"])
+    cookie = client.cookies.get("roleproof_local")
+    client.cookies.clear()
+    assert client.get("/api/checks?q=Ohio").json() == []
+    for endpoint in [path, path + "/evidence", path + "/export.json", path + "/export.csv",
+                     "/api/v1/runs/" + run_id + "/events", "/api/checks/" + run_id]:
+        assert client.get(endpoint).status_code == 404
+    assert client.patch("/api/checks/" + run_id + "/claims", json={"label":"Company","value":"Other"}).status_code == 404
+    assert client.post(path + "/analyze", json={"text":"Other"}).status_code == 404
+    assert client.post(path + "/feedback", json={"kind":"useful"}).status_code == 404
+    assert client.delete(path).status_code == 404
+    client.cookies.set("roleproof_local", cookie)
+    assert client.delete(path).status_code == 204
+    monkeypatch.setattr(rp, "isolate", False)
+    assert client.get("/api/checks/" + local["id"]).status_code == 200
+
+
+def test_browser_example_preserves_full_city_and_separates_deadline_and_url(client):
+    payload = {
+        "text": "Company: Cedar Grove Labs\nRole: Software Engineer\nLocation: New York, NY\n"
+                "Work mode: Hybrid\nSalary: $120,000 per year\n"
+                "Apply by March 15, 2027 at https://careers.cedar.example/jobs/42. No application fee is required.",
+        "recruiter_message": "Salary: $95,000 per year. Work mode: Remote. "
+                             "A refundable equipment deposit of $300 is requested before your start date.",
+    }
+    report = client.post("/api/checks", json=payload).json()
+    fields = {c["label"]: c["value"] for c in report["claims"]}
+    assert fields["Location"] == "New York, NY"
+    assert fields["Application deadline"] == "March 15, 2027"
+    assert fields["Application URL"] == "https://careers.cedar.example/jobs/42"
+    assert fields["Company"] == "Cedar Grove Labs"
+    assert len([f for f in report["findings"] if f["state"] == "conflict"]) == 2
+    prose = rp.extract_claims("Cedar Labs is hiring a Data Analyst in San Francisco, CA.", "src")
+    assert prose[1]["value"] == "Data Analyst"
+    assert prose[2]["value"] == "San Francisco, CA"
+
+
+def test_append_preserves_conflicts_and_user_edits_and_checks_full_new_source(client):
+    result = client.post("/api/v1/checks", json={
+        "text": "Company: Cedar Grove\nNo fee is required. " + "Details. " * 90 + "Salary: $4000 per month.",
+        "offer_details": "Salary: $3500 per month.",
+    })
+    base = "/api/v1/checks/" + result.json()["id"]
+    client.patch(base + "/claims/company", json={"value": "Corrected name"})
+    note = b"Cedar Grove is hiring an Analyst. " + b"Terms. " * 130 + b"A $130 deposit is required."
+    response = client.post(base + "/artifacts", files={"files": ("terms.txt", note, "text/plain")})
+    assert response.status_code == 202
+    report = response.json()
+    assert report["source_count"] == 3
+    assert next(c for c in report["claims"] if c["label"] == "Company")["value"] == "Corrected name"
+    conflicts = [f for f in report["findings"] if f["state"] == "conflict"]
+    assert len(conflicts) == 1 and "$4000" in conflicts[0]["evidence"]
+    payment = next(f for f in report["findings"] if f["rule_id"] == "R-PAYMENT-01")
+    assert payment["state"] == "attention"
+    assert payment["source_id"] == report["sources"][-1]["id"]
+
+
+def test_no_false_source_attribution_for_user_added_claim_and_literal_search(client):
+    run_id = client.post("/api/checks", json={"text": "Role: Developer."}).json()["id"]
+    path = f"/api/v1/checks/{run_id}/claims/company"
+    assert client.patch(path, json={"value": "  "}).status_code == 422
+    report = client.patch(path, json={"value": "  Example_Inc  "}).json()
+    assert next(c for c in report["claims"] if c["label"] == "Company")["value"] == "Example_Inc"
+    assert next(f for f in report["findings"] if f["rule_id"] == "R-SOURCE-01")["source_id"] is None
+    assert client.get("/api/v1/checks", params={"q": "%"}).json() == []
+    assert len(client.get("/api/v1/checks", params={"q": "_"}).json()) == 1
+
+
+def test_secure_browser_cookie_and_cache_headers(client, monkeypatch):
+    monkeypatch.setattr(rp, "isolate", True)
+    monkeypatch.setattr(rp, "secure_cookie", True)
+    with TestClient(rp.app, base_url="https://localhost") as browser:
+        assert browser.get("/api/health").json()["secure_cookie"] is True
+        created = browser.post("/api/v1/checks", json={"text": "Company: Pilot"})
+        cookie = created.headers["set-cookie"].lower()
+        for part in ("__host-roleproof=", "secure", "httponly", "samesite=strict", "path=/"):
+            assert part in cookie
+        path = "/api/v1/checks/" + created.json()["id"]
+        assert browser.get(path).status_code == 200
+        assert "no-store" in browser.get(path + "/export.json").headers["cache-control"]
+        assert client.get(path).status_code == 404
+
+
+@pytest.mark.parametrize("text", ["No deposit is required.", "No application fee is required.", "No fees."])
+def test_payment_denials_are_not_highlighted_as_requests(client, text):
+    report = client.post("/api/checks", json={"text": text}).json()
+    assert next(f for f in report["findings"] if f["rule_id"] == "R-PAYMENT-01")["state"] == "consistent"
+
+
+def test_invalid_upload_and_overlong_legacy_input_are_rejected(client):
+    assert client.post("/api/checks/upload", data={"text": "x" * 30001}).status_code == 422
+    for filename, body in [("image.jpg", b"no image"), ("binary.txt", b"test\x00data")]:
+        result = client.post("/api/v1/checks/upload", files={"files": (filename, body)})
+        assert result.status_code == 422
+    assert client.get("/api/checks").json() == []

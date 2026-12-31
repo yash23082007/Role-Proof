@@ -17,9 +17,9 @@ class FeedbackRequest(BaseModel):
 def submit_feedback(run_id: str, payload: FeedbackRequest):
     from .. import main as api
 
-    api.get_run(run_id)
     feedback_id = str(uuid.uuid4())
     created_at = dt.datetime.now(dt.timezone.utc).isoformat()
     with api.connect() as db:
+        api.lock_completed_run(db, run_id)
         db.execute("INSERT INTO feedback(id,run_id,kind,note,created_at) VALUES(?,?,?,?,?)", (feedback_id, run_id, payload.kind, payload.note.strip(), created_at))
     return {"id": feedback_id, "run_id": run_id, "kind": payload.kind, "created_at": created_at}

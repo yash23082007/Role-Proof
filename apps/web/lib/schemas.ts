@@ -38,7 +38,16 @@ export type Report = {
   claims: Claim[];
   sources: Source[];
   findings: Finding[];
+  questions: { topic: string; text: string; finding_id?: string }[];
   methodology_version: string;
   source_count: number;
 };
-export type CreateCheckInput = { text?: string; listing_url?: string; source_urls?: string[]; files?: File[] };
+export type CreateCheckInput = {
+  text?: string;
+  recruiter_message?: string;
+  offer_details?: string;
+  retrieve_urls?: boolean;
+  listing_url?: string;
+  source_urls?: string[];
+  files?: File[];
+};

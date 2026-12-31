@@ -12,6 +12,9 @@ from services.api.app.ingestion.extract_pdf import extract_pdf
     "file:///etc/passwd",
     "ftp://example.com/file",
     "https://user:secret@example.com/",
+    "https://@example.com/",
+    "https://example.com:0/",
+    "https://bad host.example/",
     "http://example.com:8080/",
     "https://example.com/\r\nHost: 127.0.0.1",
 ])

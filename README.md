@@ -5,16 +5,16 @@ RoleProof is an evidence-first workspace for reviewing job and internship opport
 ## Using RoleProof
 
 1. Open `/demo` to explore a fictional report, or `/checks/new` to start your own review.
-2. Paste a listing, recruiter message, or offer details. You can also attach a PDF, UTF-8 text file, PNG, or JPEG.
+2. Paste a listing, recruiter message, or offer details in separate tabs to compare them as distinct sources. You can also attach a PDF, UTF-8 text file, PNG, or JPEG.
 3. Optionally add public source URLs. Retrieval is off by default; paste relevant page text instead if it is disabled.
-4. Review the extracted claims, findings, source records, and unresolved questions. Edit claims when extraction needs correction; findings recalculate from the saved evidence.
-5. Export the report as JSON or CSV, or delete it from local history when finished.
+4. Review extracted claims, then open the report. Inspect the evidence map, findings and source records, or choose follow-up questions to prepare an inquiry draft. Edit claims when extraction needs correction; findings recalculate from the saved evidence.
+5. Preview and download JSON or CSV, print a masked receipt, or delete a report by typing its ID in the confirmation dialog.
 
 Treat the report as a traceable second look, not a safety verdict. Verify important details through an independently found official channel.
 
 ## Run locally
 
-Requirements: Python 3.12+, Node.js 20+, and npm. No account, model API key, paid search provider, or hosted service is required.
+Requirements: Python 3.12+, Node.js 22.12+, and npm. No account, model API key, paid search provider, or hosted service is required.
 
 ```powershell
 python -m venv .venv
@@ -26,9 +26,9 @@ npm run dev:stack
 
 Open <http://127.0.0.1:3000>. The API listens on <http://127.0.0.1:8000>. Both bind to loopback in local development. Analysis records are stored in `data/roleproof.sqlite3`. Delete a review from its report page to remove its stored record. The local database is not encrypted; do not use this unauthenticated pilot for highly sensitive material.
 
-### Optional OCR
+### Screenshot OCR
 
-PDF text extraction and PNG/JPEG OCR are available when their Python packages are installed. For OCR, install the free Tesseract binary and make it available on `PATH`. If the binary is unavailable or the screenshot has no readable text, the app explains that extraction could not be completed.
+For PNG and JPEG screenshots the API uses a local Tesseract binary when available, otherwise the Node worker and bundled English language data installed by `npm ci`. The Docker API image includes Tesseract. Check the result against the original screenshot. PDFs require selectable text.
 
 ### Containers
 
@@ -36,7 +36,7 @@ PDF text extraction and PNG/JPEG OCR are available when their Python packages ar
 docker compose up --build
 ```
 
-Open <http://127.0.0.1:3000>. The API and web ports are bound to the local machine. SQLite is stored in a named volume. Run `docker compose down -v` to remove the volume and all saved local review history.
+Open <http://127.0.0.1:3000>. Only the web port is published, on loopback. The container API isolates reports by browser cookie. SQLite is stored in a named volume. Use `docker compose down` to stop the stack while preserving data.
 
 ## Included features
 
@@ -53,7 +53,7 @@ Open <http://127.0.0.1:3000>. The API and web ports are bound to the local machi
 - No fraud labels, probability score, or enabled ML model.
 - A domain difference, personal email, payment mention, conflict, or missing page is not proof of wrongdoing.
 - Public source ownership is not authenticated; important facts should be checked through an independently found official channel.
-- The app has no login, tenant isolation, or encryption at rest. The optional Render/Vercel setup is a shared demo only: all visitors can access and delete all saved reports. Use synthetic, non-sensitive data; do not treat it as a private or production service.
+- Native development uses a shared local archive. Docker and the Render blueprint use a per-browser history cookie. Clearing cookies or moving devices loses access. There is no login, account recovery or application-level encryption at rest. Use non-sensitive data.
 - Input text and file bytes are processed for extraction. The original upload bytes are not persisted; report claims and source excerpts are stored locally until deletion.
 
 ## Project map
@@ -62,8 +62,7 @@ Open <http://127.0.0.1:3000>. The API and web ports are bound to the local machi
 - `services/api/`: FastAPI application, ingestion, safe retrieval, rules, persistence, and Python tests.
 - `data/`: synthetic sample and dataset governance notes; no real labeled data.
 - `ml-evaluation/`: evaluation helper and report template. ML remains disabled.
-- `docs/`: architecture, privacy, security, threat model, evaluation, limitations, and deployment notes.
-- `BUILD.md`: implementation and developer runbook.
+- [Deployment guide](DEPLOYMENT.md) covers configuration, verification, storage, and rollback.
 
 ## Developer commands
 
@@ -74,10 +73,6 @@ npm run test:e2e
 ```
 
 Playwright installs its Chromium browser in CI. For local runs, install it with `npx playwright install chromium`.
-
-## Deployment status
-
-No public deployment is configured automatically. See [deployment notes](docs/deployment.md) for the optional shared-demo setup on Render and Vercel. Re-check provider pricing and storage limits; this deployment is not suitable for private or sensitive user data.
 
 ## License
 

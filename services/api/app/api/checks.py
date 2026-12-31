@@ -1,16 +1,12 @@
 import re
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Query, Response, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import ValidationError
 
-from ..config import MAX_TEXT
-from ..schemas.check import CheckRequest, ClaimUpdate
+from ..schemas.check import CheckRequest, ClaimUpdate, ClaimValue
 
 router = APIRouter(prefix="/api/v1/checks", tags=["checks"])
-
-
-class ClaimValue(BaseModel):
-    value: str = Field(min_length=1, max_length=500)
 
 
 def _api():
@@ -32,16 +28,22 @@ async def create_check_upload_v1(
     background_tasks: BackgroundTasks,
     files: list[UploadFile] = File(default=[]),
     text: str = Form(default=""),
-    listing_url: str = Form(default=""),
+    recruiter_message: str = Form(""),
+    offer_details: str = Form(""),
+    retrieve_urls: bool = Form(True),
+    listing_url: str = Form(""),
     source_urls: str = Form(default=""),
 ):
     api = _api()
     file_artifacts = await api.prepare_upload_artifacts(files)
-    sources = [item.strip() for item in re.split(r"[\n,]+", source_urls) if item.strip()]
+    sources = [item.strip() for item in source_urls.splitlines() if item.strip()]
     try:
-        payload = CheckRequest(text=text[:MAX_TEXT], listing_url=listing_url.strip() or None, source_urls=sources[:3])
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from None
+        payload = CheckRequest(
+            text=text, recruiter_message=recruiter_message, offer_details=offer_details,
+            retrieve_urls=retrieve_urls, listing_url=listing_url.strip() or None, source_urls=sources,
+        )
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors()[0]["msg"]) from None
     run = api.create_check(payload, supplied_artifacts=file_artifacts, initialize_only=True)
     background_tasks.add_task(api.execute_check, payload, run["id"], file_artifacts)
     return run
@@ -53,8 +55,9 @@ def list_checks_v1(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     q: str = Query(default="", max_length=120),
+    sort: Literal["oldest", "newest"] = "newest",
 ):
-    items, total = _api().list_checks_page(limit=limit, offset=offset, q=q)
+    items, total = _api().list_checks_page(limit=limit, offset=offset, q=q, oldest=sort == "oldest")
     response.headers["X-Total-Count"] = str(total)
     return items
 

@@ -1,4 +1,25 @@
+import io
+from pathlib import Path
+import shutil
+import subprocess
+
 from ..config import MAX_TEXT
+
+
+def local_ocr(image) -> str:
+    node = shutil.which("node")
+    if not node:
+        raise ValueError("Install Tesseract or the local Node dependencies to read screenshots.")
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    result = subprocess.run(
+        [node, str(Path(__file__).with_name("ocr.cjs"))],
+        input=buffer.getvalue(), capture_output=True, timeout=12, check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if result.returncode:
+        raise ValueError("Screenshot extraction failed. Install the project dependencies or paste the text instead.")
+    return result.stdout.decode("utf-8")
 
 
 def extract_image(content: bytes, filename: str) -> tuple[str, str]:
@@ -11,14 +32,13 @@ def extract_image(content: bytes, filename: str) -> tuple[str, str]:
         import pytesseract
     except ImportError:
         raise ValueError("Image OCR is unavailable. Install the optional Pillow and pytesseract packages plus the Tesseract binary.") from None
-    import io
     try:
         with Image.open(io.BytesIO(content)) as source:
             if source.width * source.height > 30_000_000:
                 raise ValueError("Image exceeds the 30 megapixel limit")
             image = ImageOps.exif_transpose(source).convert("RGB")
             image.thumbnail((2400, 2400))
-            text = pytesseract.image_to_string(image, timeout=8)
+            text = pytesseract.image_to_string(image, timeout=8) if shutil.which("tesseract") else local_ocr(image)
     except ValueError:
         raise
     except Exception as exc:

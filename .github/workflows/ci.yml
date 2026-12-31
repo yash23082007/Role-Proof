@@ -22,7 +22,13 @@ jobs:
           node-version: '22'
       - run: npm ci
       - run: npm audit --audit-level=high
-      - run: npm run build
+      - run: npm run typecheck
       - run: npm run test:web
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:e2e
+      - run: npm run test:production
+      - name: Check Vercel production build
+        run: npm run build
+        env:
+          VERCEL: '1'
+          VERCEL_ENV: production
+          ROLEPROOF_API_URL: https://roleproof-api.example.com

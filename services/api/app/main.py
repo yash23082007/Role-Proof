@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import contextlib
+from contextvars import ContextVar
+import hashlib
+import secrets
 import csv
 import datetime as dt
 import json
@@ -22,9 +25,7 @@ from .db.session import db_session, init_db as _db_init_db
 from .ingestion.normalize_text import extract_claims
 from .ingestion.validate_file import read_upload
 from .schemas.check import CheckRequest, ClaimUpdate
-from .verification.rules import build_findings, compare_source_claims, source_comparison_inputs
-
-DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+from .verification.rules import build_findings, compare_source_claims, prefer_claim, review_questions
 
 
 @contextlib.asynccontextmanager
@@ -34,10 +35,17 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="RoleProof", version="0.1.0", description="Evidence-first opportunity review API", lifespan=lifespan)
-allowed_origins = [x.strip() for x in os.getenv("ROLEPROOF_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000").split(",") if x.strip()]
+allowed_origins = [x.strip().rstrip("/") for x in os.getenv("ROLEPROOF_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000").split(",") if x.strip()]
 allowed_hosts = [x.strip() for x in os.getenv("ROLEPROOF_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1],api").split(",") if x.strip()]
+if os.getenv("RENDER_EXTERNAL_HOSTNAME"):
+    allowed_hosts.append(os.environ["RENDER_EXTERNAL_HOSTNAME"])
 app.add_middleware(CORSMiddleware, allow_origins=allowed_origins, allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Content-Type"])
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+isolate = os.getenv("ROLEPROOF_ISOLATE_REVIEWS", "false").lower() == "true"
+secure_cookie = os.getenv("ROLEPROOF_SECURE_COOKIE", "true").lower() == "true"
+if os.getenv("RENDER_EXTERNAL_HOSTNAME") and not (isolate and secure_cookie):
+    raise RuntimeError("On Render, enable ROLEPROOF_ISOLATE_REVIEWS and ROLEPROOF_SECURE_COOKIE.")
+owner: ContextVar[str] = ContextVar("review_owner", default="")
 rate_lock = threading.Lock()
 rate_buckets: dict[str, list[float]] = {}
 
@@ -87,7 +95,22 @@ async def check_browser_origin(request, call_next):
                 return Response(json.dumps({"detail": "Local analysis rate limit reached; try again in a minute."}), status_code=429, media_type="application/json", headers={"Retry-After": "60"})
             recent.append(now)
             rate_buckets[client_ip] = recent
-    return await call_next(request)
+    # Only the digest is stored. Local, unscoped rows stay separate from hosted reports.
+    name = "__Host-roleproof" if secure_cookie else "roleproof_local"
+    token = request.cookies.get(name, "")
+    new_session = not re.fullmatch(r"[a-f0-9]{64}", token)
+    if new_session:
+        token = secrets.token_hex(32)
+    scope = owner.set(hashlib.sha256(token.encode()).hexdigest() if isolate else "")
+    try:
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "private, no-store"
+        if isolate and new_session and response.status_code in (201, 202):
+            response.set_cookie(name, token, httponly=True, secure=secure_cookie,
+                                samesite="strict", max_age=30 * 86400, path="/")
+        return response
+    finally:
+        owner.reset(scope)
 
 
 def connect():
@@ -100,7 +123,8 @@ def init_db() -> None:
 
 def get_run(run_id: str) -> dict[str, Any]:
     with connect() as db:
-        row = db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+        db.execute("BEGIN")  # Read all report sections from the same SQLite snapshot.
+        row = db.execute("SELECT * FROM runs WHERE id=? AND owner=?", (run_id, owner.get())).fetchone()
         if not row:
             raise HTTPException(404, "Analysis run not found")
         report = json.loads(row["report_json"])
@@ -126,7 +150,19 @@ def get_run(run_id: str) -> dict[str, Any]:
                 (run_id,),
             )
         ]
+        report["updated_at"] = row["updated_at"]
+        report["questions"] = review_questions(report) if row["status"] == "completed" else []
         return report
+
+
+def lock_completed_run(db, run_id: str) -> None:
+    """Recheck ownership and state under the same write lock as the update."""
+    db.execute("BEGIN IMMEDIATE")
+    row = db.execute("SELECT status FROM runs WHERE id=? AND owner=?", (run_id, owner.get())).fetchone()
+    if not row:
+        raise HTTPException(404, "Analysis run not found")
+    if row["status"] != "completed":
+        raise HTTPException(409, "Only a completed review can be updated.")
 
 
 DEFAULT_LIMITATIONS = [
@@ -141,7 +177,10 @@ DEFAULT_LIMITATIONS = [
 def record_stage(run_id: str, stage: str, status: str = "running", error: str | None = None) -> None:
     now = dt.datetime.now(dt.timezone.utc).isoformat()
     with connect() as db:
-        db.execute("UPDATE runs SET updated_at=?,status=?,stage=?,error=? WHERE id=?", (now, status, stage, error, run_id))
+        changed = db.execute("UPDATE runs SET updated_at=?,status=?,stage=?,error=? WHERE id=? AND owner=?",
+                             (now, status, stage, error, run_id, owner.get()))
+        if not changed.rowcount:
+            return
         db.execute("INSERT INTO run_events(run_id,created_at,status,stage) VALUES(?,?,?,?)", (run_id, now, status, stage))
 
 
@@ -166,8 +205,11 @@ async def prepare_upload_artifacts(files: list[UploadFile]) -> list[dict[str, An
 
 
 @app.get("/api/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "mode": "local evidence review", "version": app.version}
+def health() -> dict[str, Any]:
+    with connect() as db:
+        db.execute("SELECT id FROM runs LIMIT 1")
+    return {"status": "ok", "mode": "browser" if isolate else "local", "secure_cookie": isolate and secure_cookie,
+            "version": app.version, "url_fetch_enabled": URL_FETCH_ENABLED}
 
 
 def create_check(
@@ -176,7 +218,15 @@ def create_check(
     supplied_artifacts: list[dict[str, Any]] | None = None,
     initialize_only: bool = False,
 ) -> dict[str, Any]:
-    supplied_list = supplied_artifacts or []
+    supplied_list = []
+    for title, body in [("Recruiter message", payload.recruiter_message), ("Offer details", payload.offer_details)]:
+        body = body.strip()
+        if body:
+            supplied_list.append({
+                "id": str(uuid.uuid4()), "text": body, "kind": "user_supplied", "filename": title,
+                "char_count": len(body), "excerpt": body[:500], "detail": f"{title} supplied as pasted text.",
+            })
+    supplied_list.extend(supplied_artifacts or [])
     if not payload.text.strip() and not payload.listing_url and not payload.source_urls and not supplied_list:
         raise HTTPException(422, "Provide text, a supported file, or at least one source URL")
     now = dt.datetime.now(dt.timezone.utc).isoformat()
@@ -208,25 +258,30 @@ def create_check(
         metadata = json.dumps({k: v for k, v in queued.items() if k not in {"claims", "sources", "findings"}})
         with connect() as db:
             if existing:
-                db.execute(
-                    "UPDATE runs SET updated_at=?,status='running',stage='queued',source_count=?,text_chars=?,report_json=?,error=NULL WHERE id=?",
-                    (now, initial_source_count, text_len, metadata, run_id),
+                changed = db.execute(
+                    "UPDATE runs SET updated_at=?,status='running',stage='queued',source_count=?,text_chars=?,report_json=?,error=NULL WHERE id=? AND owner=? AND status!='running'",
+                    (now, initial_source_count, text_len, metadata, run_id, owner.get()),
                 )
+                if not changed.rowcount:
+                    raise HTTPException(409, "The review is already running or no longer available.")
             else:
                 db.execute(
-                    "INSERT INTO runs(id,created_at,updated_at,status,stage,source_count,text_chars,report_json) VALUES(?,?,?,?,?,?,?,?)",
-                    (run_id, created_at, now, "running", "queued", initial_source_count, text_len, metadata),
+                    "INSERT INTO runs(id,created_at,updated_at,status,stage,source_count,text_chars,report_json,owner) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (run_id, created_at, now, "running", "queued", initial_source_count, text_len, metadata, owner.get()),
                 )
             db.execute("INSERT INTO run_events(run_id,created_at,status,stage) VALUES(?,?,?,?)", (run_id, now, "running", "queued"))
         return queued
 
+    queued_run = run_id is not None
     run_id = run_id or "RP-" + uuid.uuid4().hex[:10].upper()
     created_at = now
     artifacts: list[dict[str, str]] = []
     sources: list[dict[str, Any]] = []
     status, stage = "running", "source_retrieval"
     with connect() as db:
-        existing_row = db.execute("SELECT created_at FROM runs WHERE id=?", (run_id,)).fetchone()
+        existing_row = db.execute("SELECT created_at FROM runs WHERE id=? AND owner=?", (run_id, owner.get())).fetchone()
+        if queued_run and not existing_row:
+            raise HTTPException(404, "Analysis run not found")
         if existing_row:
             created_at = existing_row["created_at"]
             db.execute(
@@ -235,14 +290,14 @@ def create_check(
             )
         else:
             db.execute(
-                "INSERT INTO runs(id,created_at,updated_at,status,stage,source_count,text_chars,report_json) VALUES(?,?,?,?,?,?,?,?)",
-                (run_id, created_at, now, status, stage, len(urls), len(payload.text), "{}"),
+                "INSERT INTO runs(id,created_at,updated_at,status,stage,source_count,text_chars,report_json,owner) VALUES(?,?,?,?,?,?,?,?,?)",
+                (run_id, created_at, now, status, stage, initial_source_count, text_len, "{}", owner.get()),
             )
         db.execute("INSERT INTO run_events(run_id,created_at,status,stage) VALUES(?,?,?,?)", (run_id, now, status, stage))
     if payload.text.strip():
         text_body = payload.text.strip()
         text_id = str(uuid.uuid4())
-        artifacts.append({"text": text_body, "id": text_id, "label": "Supplied text"})
+        artifacts.append({"text": text_body, "id": text_id, "label": "Job listing" if payload.recruiter_message or payload.offer_details else "Supplied text"})
         sources.append({
             "id": text_id,
             "url": None,
@@ -251,7 +306,7 @@ def create_check(
             "retrieved_at": now,
             "excerpt": text_body[:500],
             "detail": f"Excerpt from supplied text ({len(text_body)} characters); original body is not retained.",
-            "filename": None,
+            "filename": "Job listing" if payload.recruiter_message or payload.offer_details else None,
             "char_count": len(text_body),
         })
     for item in supplied_list:
@@ -273,6 +328,8 @@ def create_check(
     for index, url in enumerate(urls[:MAX_URLS]):
         source_id = str(uuid.uuid4())
         try:
+            if not payload.retrieve_urls and URL_FETCH_ENABLED:
+                raise ValueError("Saved as a reference. Retrieval was not requested for this review.")
             if not URL_FETCH_ENABLED:
                 raise ValueError("Public URL retrieval is disabled by URL_FETCH_ENABLED=false. Supplied text can still be reviewed.")
             final_url, page_text = fetch_public(url, network_deadline, request_budget)
@@ -304,33 +361,18 @@ def create_check(
             }
         sources.append(source)
     record_stage(run_id, "extracting_claims")
-    claims: list[dict[str, str]] = []
-    if artifacts:
-        base_share = max(1, MAX_TEXT // len(artifacts))
-        extra_budget = MAX_TEXT - base_share * len(artifacts)
-        remaining = MAX_TEXT
-        for index, artifact in enumerate(artifacts):
-            if remaining <= 0:
-                break
-            slice_limit = min(remaining, base_share + (extra_budget if index == 0 else 0))
-            excerpt = artifact["text"][:slice_limit]
-            # Carry unused budget forward so shorter first artifacts don't waste capacity.
-            if len(excerpt) < slice_limit and index + 1 < len(artifacts):
-                base_share += (slice_limit - len(excerpt)) // (len(artifacts) - index - 1)
-            remaining -= len(excerpt)
-            if not excerpt:
-                continue
-            extracted = extract_claims(excerpt, artifact["id"])
-            for claim in extracted:
-                existing = next((x for x in claims if x["label"] == claim["label"] and x["value"] == "Not found in supplied text"), None)
-                if existing:
-                    existing.update(claim)
-                elif not any(x["label"] == claim["label"] for x in claims):
-                    claims.append(claim)
+    # Each input is individually bounded. Use the same extraction for the editable
+    # ledger and the original-source comparisons, including details late in a file.
+    extracted = {a["id"]: extract_claims(a["text"][:MAX_TEXT], a["id"]) for a in artifacts}
+    by_label = {}
+    for fields in extracted.values():
+        for claim in fields:
+            if prefer_claim(by_label.get(claim["label"]), claim):
+                by_label[claim["label"]] = claim
+    claims = list(by_label.values())
     record_stage(run_id, "evaluating_rules")
-    primary_text = "\n".join(a["text"] for a in artifacts)[:MAX_TEXT]
     findings = build_findings(claims, [s["id"] for s in sources])
-    findings.extend(compare_source_claims(artifacts))
+    findings.extend(compare_source_claims(artifacts, extracted))
     record_stage(run_id, "persisting_report")
     completed_at = dt.datetime.now(dt.timezone.utc).isoformat()
     report = {
@@ -353,7 +395,7 @@ def create_check(
         db.execute("DELETE FROM findings WHERE run_id=?", (run_id,))
         db.execute(
             "UPDATE runs SET updated_at=?,status='completed',stage='complete',source_count=?,text_chars=? WHERE id=?",
-            (completed_at, len(sources), len(primary_text), run_id),
+            (completed_at, len(sources), sum(len(a["text"]) for a in artifacts), run_id),
         )
         db.executemany(
             "INSERT INTO claims(run_id,label,value,artifact_id,original_value,edited_at) VALUES(?,?,?,?,?,NULL)",
@@ -401,7 +443,7 @@ async def create_check_with_artifacts(
     file_artifacts = await prepare_upload_artifacts(files)
     sources = [item.strip() for item in re.split(r"[\n,]+", source_urls) if item.strip()]
     try:
-        payload = CheckRequest(text=text[:MAX_TEXT], listing_url=listing_url.strip() or None, source_urls=sources[:3])
+        payload = CheckRequest(text=text, listing_url=listing_url.strip() or None, source_urls=sources)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     return await run_in_threadpool(create_check, payload, None, file_artifacts)
@@ -412,22 +454,34 @@ def read_check(run_id: str) -> dict[str, Any]:
     return get_run(run_id)
 
 
-def list_checks_page(limit: int = 20, offset: int = 0, q: str = "") -> tuple[list[dict[str, Any]], int]:
+def list_checks_page(limit: int = 20, offset: int = 0, q: str = "", oldest: bool = False) -> tuple[list[dict[str, Any]], int]:
     term = q.strip()
-    where_sql = ""
-    params: list[Any] = []
+    where_sql = " WHERE owner=?"
+    params: list[Any] = [owner.get()]
     if term:
-        like = f"%{term}%"
-        where_sql = (
-            " WHERE id LIKE ? "
-            "OR EXISTS (SELECT 1 FROM claims c WHERE c.run_id=runs.id AND c.value LIKE ?) "
-            "OR EXISTS (SELECT 1 FROM sources s WHERE s.run_id=runs.id AND (s.url LIKE ? OR s.filename LIKE ?))"
+        like = "%" + term.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+        where_sql += (
+            " AND (id LIKE ? ESCAPE '!' "
+            "OR EXISTS (SELECT 1 FROM claims c WHERE c.run_id=runs.id AND c.value LIKE ? ESCAPE '!') "
+            "OR EXISTS (SELECT 1 FROM sources s WHERE s.run_id=runs.id AND (s.url LIKE ? ESCAPE '!' OR s.filename LIKE ? ESCAPE '!')))"
         )
         params.extend([like, like, like, like])
     with connect() as db:
+        db.execute("BEGIN")
         total = db.execute(f"SELECT COUNT(*) FROM runs{where_sql}", params).fetchone()[0]
+        order = "ASC" if oldest else "DESC"
         rows = db.execute(
-            f"SELECT id,created_at,updated_at,status,stage,source_count,error FROM runs{where_sql} ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            f"""SELECT id,created_at,updated_at,status,stage,source_count,error,
+            (SELECT value FROM claims WHERE run_id=runs.id AND label='Company') AS company,
+            (SELECT value FROM claims WHERE run_id=runs.id AND label='Role title') AS role,
+            (SELECT COUNT(*) FROM findings WHERE run_id=runs.id) AS finding_count,
+            (SELECT COUNT(*) FROM findings WHERE run_id=runs.id AND state!='consistent')
+                + EXISTS(SELECT 1 FROM sources WHERE run_id=runs.id AND status='failed')
+                + EXISTS(SELECT 1 FROM claims WHERE run_id=runs.id AND label='Compensation' AND value='Not found in supplied text') AS question_count,
+            (SELECT COUNT(*) FROM findings WHERE run_id=runs.id AND state IN ('attention','conflict')) AS attention_count,
+            (SELECT COUNT(*) FROM claims WHERE run_id=runs.id) AS claim_count,
+            (SELECT title FROM findings WHERE run_id=runs.id ORDER BY CASE state WHEN 'conflict' THEN 0 WHEN 'attention' THEN 1 ELSE 2 END LIMIT 1) AS highlight
+            FROM runs{where_sql} ORDER BY created_at {order},id {order} LIMIT ? OFFSET ?""",
             [*params, limit, offset],
         ).fetchall()
     return [dict(row) for row in rows], int(total)
@@ -450,15 +504,17 @@ def edit_claim(run_id: str, payload: ClaimUpdate) -> dict[str, Any]:
     label = payload.label
     now = dt.datetime.now(dt.timezone.utc).isoformat()
     with connect() as db:
+        lock_completed_run(db, run_id)
         exists = db.execute("SELECT 1 FROM claims WHERE run_id=? AND label=?", (run_id, label)).fetchone()
         if not exists:
             raise HTTPException(404, "Claim not found")
         db.execute("UPDATE claims SET value=?, edited_at=? WHERE run_id=? AND label=?", (payload.value, now, run_id, label))
-        claims = [dict(r) for r in db.execute("SELECT label,value,artifact_id FROM claims WHERE run_id=? ORDER BY rowid", (run_id,))]
-        source_rows = [dict(r) for r in db.execute("SELECT id,url,filename,excerpt FROM sources WHERE run_id=? ORDER BY rowid", (run_id,))]
-        db.execute("DELETE FROM findings WHERE run_id=?", (run_id,))
+        claims = [dict(r) for r in db.execute("SELECT label,value,artifact_id,original_value FROM claims WHERE run_id=? ORDER BY rowid", (run_id,))]
+        db.execute("UPDATE runs SET updated_at=? WHERE id=?", (now, run_id))
+        source_rows = [dict(r) for r in db.execute("SELECT id FROM sources WHERE run_id=?", (run_id,))]
+        # Conflicts describe the original documents, including material beyond the retained excerpts.
+        db.execute("DELETE FROM findings WHERE run_id=? AND rule_id!='R-CONFLICT-01'", (run_id,))
         findings = build_findings(claims, [item["id"] for item in source_rows])
-        findings.extend(compare_source_claims(source_comparison_inputs(source_rows)))
         db.executemany(
             "INSERT INTO findings(id,run_id,rule_id,severity,state,title,explanation,evidence,source_id) VALUES(?,?,?,?,?,?,?,?,?)",
             [(f["id"], run_id, f["rule_id"], f["severity"], f["state"], f["title"], f["explanation"], f["evidence"], f.get("source_id")) for f in findings],
@@ -469,7 +525,7 @@ def edit_claim(run_id: str, payload: ClaimUpdate) -> dict[str, Any]:
 @app.delete("/api/checks/{run_id}", status_code=204)
 def delete_check(run_id: str) -> Response:
     with connect() as db:
-        cursor = db.execute("DELETE FROM runs WHERE id=?", (run_id,))
+        cursor = db.execute("DELETE FROM runs WHERE id=? AND owner=?", (run_id, owner.get()))
         if cursor.rowcount == 0:
             raise HTTPException(404, "Analysis run not found")
     return Response(status_code=204)
@@ -493,9 +549,11 @@ def export_csv(run_id: str) -> Response:
         writer.writerow([safe_cell("Claim"), safe_cell(claim["label"]), safe_cell(claim["value"])])
     for item in report["findings"]:
         writer.writerow([safe_cell("Finding"), safe_cell(item["title"]), safe_cell(f"{item['state']}: {item['explanation']} Evidence: {item['evidence']} Rule: {item['rule_id']}")])
+    for question in report["questions"]:
+        writer.writerow(["Question", safe_cell(question["topic"]), safe_cell(question["text"])])
     for source in report["sources"]:
         writer.writerow([safe_cell("Source"), safe_cell(source["filename"] or source["url"] or "Supplied text"), safe_cell(f"{source['status']}: {source['detail']}")])
-    return Response(buffer.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="roleproof-{run_id}.json"'.replace(".json", ".csv")})
+    return Response(buffer.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="roleproof-{run_id}.csv"'})
 
 
 @app.get("/api/checks/{run_id}/export.json")

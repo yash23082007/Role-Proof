@@ -1,223 +1,374 @@
 'use client';
-
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import ArtifactInput, { type ArtifactForm } from './ArtifactInput';
-import ClaimTable from './ClaimTable';
-import EmptyState from './EmptyState';
-import EvidenceDrawer from './EvidenceDrawer';
-import FindingCard from './FindingCard';
-import ReviewReceipt from './ReviewReceipt';
-import SourceBadge from './SourceBadge';
-import { createCheck, deleteCheck, exportUrl, getCheck, getRunEvents, submitFeedback, updateClaim } from '../lib/api';
+import { Pencil } from 'lucide-react';
+import PublicDemo from './PublicDemo';
+import ReportHeader from './ReportHeader';
+import FindingsExplorer from './FindingsExplorer';
+import { getCheck, getRunEvents, updateClaim } from '../lib/api';
 import { demoSampleReport } from '../lib/demo-data';
-import { diffFindings, formatDate, reportToMarkdown, stateLabel } from '../lib/formatters';
+import { diffFindings, formatDate, reportToMarkdown } from '../lib/formatters';
+import { sourceName, valueOf } from '../lib/evidence';
 import type { Report, Source } from '../lib/schemas';
 
-export default function ReviewWorkspace({ mode = 'create', initialText = '', checkId }: { mode?: 'create' | 'demo'; initialText?: string; checkId?: string }) {
-  const router = useRouter();
-  const [report, setReport] = useState<Report | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [progressStage, setProgressStage] = useState('');
-  const [error, setError] = useState('');
-  const [source, setSource] = useState<Source | null>(null);
-  const [highlightText, setHighlightText] = useState<string | undefined>(undefined);
-  const [deleted, setDeleted] = useState(false);
-  const [lastForm, setLastForm] = useState<ArtifactForm | null>(null);
-  const [feedbackKind, setFeedbackKind] = useState<'useful' | 'incorrect_match' | 'could_not_verify' | null>(null);
-  const [feedbackNote, setFeedbackNote] = useState('');
-  const [feedbackSent, setFeedbackSent] = useState(false);
-  const [feedbackBusy, setFeedbackBusy] = useState(false);
-  const [findingFilter, setFindingFilter] = useState<string>('all');
-  const [runEvents, setRunEvents] = useState<Array<{ id: number; status: string; stage: string; created_at: string }>>([]);
-  const [whatChanged, setWhatChanged] = useState<string[]>([]);
-  const [receiptOpen, setReceiptOpen] = useState(false);
-  const [copiedMd, setCopiedMd] = useState(false);
+import AnalysisProgress from './AnalysisProgress';
+import ClaimTable from './ClaimTable';
+import EvidenceDrawer from './EvidenceDrawer';
+import FindingsPanel from './FindingsPanel';
+import EvidenceMap, { Questions } from './ReportSummary';
+import SourceTrailPanel from './SourceTrailPanel';
+import ReviewReceipt from './ReviewReceipt';
+import { CopyButton, DeleteDialog, ExportPanel, Feedback } from './ReviewTools';
 
-  const resetReportUiState = () => {
-    setSource(null);
-    setHighlightText(undefined);
-    setFeedbackKind(null);
-    setFeedbackNote('');
-    setFeedbackSent(false);
-    setFindingFilter('all');
-    setWhatChanged([]);
-    setReceiptOpen(false);
-    setCopiedMd(false);
-  };
-
-  const inspectSource = useCallback((sourceId: string, highlight?: string) => {
-    if (!report) return;
-    const found = report.sources.find(item => item.id === sourceId) || null;
-    setSource(found);
-    setHighlightText(highlight);
-  }, [report]);
-
-  const waitForRun = async (id: string, onUpdate: (value: Report) => void) => {
-    let current = await getCheck(id);
-    onUpdate(current);
-    const deadline = Date.now() + 90_000;
-    while (current.status === 'running' && Date.now() < deadline) {
-      setProgressStage(current.stage);
-      await new Promise(resolve => window.setTimeout(resolve, 500));
-      current = await getCheck(id);
-      onUpdate(current);
+const titles: Record<string, [string, string]> = {
+  claims: [
+    'Inspect and correct extracted claims',
+    'Your changes automatically update the findings. Original document comparisons stay available.',
+  ],
+  findings: [
+    'Findings Explorer',
+    'Inspect what triggered each rule, the supporting evidence and the limits of the observation.',
+  ],
+  sources: [
+    'Source Records',
+    'Compare supplied documents with public pages. A retrieved page does not establish who owns the site.',
+  ],
+  questions: [
+    'Unresolved Questions',
+    'Prepare questions to ask the recruiter and verify key details through an independent contact.',
+  ],
+  export: [
+    'Export Report',
+    'Download the saved review as JSON or CSV, or print a receipt with contact details masked.',
+  ],
+};
+export default function ReviewWorkspace({ checkId, mode }: { checkId?: string; mode?: 'demo' }) {
+  const demo = mode === 'demo';
+  const [report, setReport] = useState<Report | null>(demo ? demoSampleReport : null),
+    [view, setView] = useState(demo ? 'guided' : 'overview');
+  const [error, setError] = useState(''),
+    [deleted, setDeleted] = useState(false);
+  const [events, setEvents] = useState<Awaited<ReturnType<typeof getRunEvents>>['items']>([]);
+  const [filter, setFilter] = useState('all'),
+    [selected, setSelected] = useState<string[]>([]);
+  const [source, setSource] = useState<Source | null>(null),
+    [highlight, setHighlight] = useState<string>();
+  const [receipt, setReceipt] = useState(false),
+    [confirm, setConfirm] = useState(false);
+  const [changes, setChanges] = useState(''),
+    [pending, setPending] = useState(0);
+  const queue = useRef(Promise.resolve());
+  useEffect(() => {
+    function sync() {
+      const key = window.location.hash.slice(1);
+      setView(
+        ['map', 'findings', 'sources', 'questions', ...(demo ? [] : ['claims', 'export'])].includes(key)
+          ? key
+          : demo && key !== 'overview'
+            ? 'guided'
+            : 'overview',
+      );
+      setFilter('all');
+      setSource(null);
+      setReceipt(false);
+      setConfirm(false);
+      window.scrollTo(0, 0);
     }
-    if (current.status === 'running') throw new Error('This analysis is still running. Reload this page to continue tracking it.');
-    return current;
-  };
-
+    sync();
+    window.addEventListener('hashchange', sync);
+    return () => window.removeEventListener('hashchange', sync);
+  }, [demo]);
   useEffect(() => {
     if (!checkId) return;
-    let active = true;
-    resetReportUiState();
-    setBusy(true);
-    waitForRun(checkId, value => { if (active) { setReport(value); setProgressStage(value.stage); } })
-      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : 'Review could not be loaded.'); })
-      .finally(() => { if (active) setBusy(false); });
-    return () => { active = false; };
+    let active = true,
+      timer: number;
+    const started = Date.now();
+    async function refresh(id: string) {
+      try {
+        const current = await getCheck(id);
+        if (!active) return;
+        setReport(current);
+        if (current.status === 'running') {
+          getRunEvents(id)
+            .then((data) => {
+              if (active) setEvents(data.items);
+            })
+            .catch(() => {});
+          if (Date.now() - started > 90000)
+            throw new Error('Analysis is still running. Reload to check its progress.');
+          timer = window.setTimeout(() => refresh(id), 500);
+        } else {
+          getRunEvents(id)
+            .then((r) => {
+              if (active) setEvents(r.items);
+            })
+            .catch(() => {});
+        }
+      } catch (e) {
+        if (active) setError(e instanceof Error ? e.message : 'Unable to load this review.');
+      }
+    }
+    refresh(checkId);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, [checkId]);
-
-  useEffect(() => {
-    if (!report?.id || report.id === demoSampleReport.id) { setRunEvents([]); return; }
-    let active = true;
-    getRunEvents(report.id)
-      .then(data => { if (active) setRunEvents(data.items); })
-      .catch(() => { /* optional timeline */ });
-    return () => { active = false; };
-  }, [report?.id, report?.status]);
-
-  const submit = async (form: ArtifactForm) => {
-    resetReportUiState();
-    setBusy(true); setProgressStage('queued'); setError(''); setDeleted(false); setLastForm(form);
-    try {
-      const result = await createCheck({ text: form.text, listing_url: form.listingUrl, source_urls: form.sourceUrls.split(/[\n,]+/).map(x => x.trim()).filter(Boolean).slice(0, 3), files: form.files });
-      setReport(result);
-      router.replace(`/checks/${encodeURIComponent(result.id)}`);
-      if (result.status === 'running') await waitForRun(result.id, value => { setReport(value); setProgressStage(value.stage); });
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The review could not be created. Please try again.'); }
-    finally { setBusy(false); setProgressStage(''); }
-  };
-
-  const saveClaim = useCallback(async (label: string, value: string) => {
-    if (!report || report.id === demoSampleReport.id) return;
-    setError('');
-    try {
-      const updated = await updateClaim(report.id, label, value);
-      const changes = diffFindings(report.findings, updated.findings);
-      setWhatChanged(changes.length > 0 ? changes : [`${label} updated · findings recalculated with no state changes`]);
-      setReport(updated);
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : 'Could not save this change.';
-      setError(message);
-      throw reason;
-    }
-  }, [report]);
-
-  const remove = async () => {
-    if (!report) return;
-    if (report.id === demoSampleReport.id) {
-      setReport(null);
-      resetReportUiState();
-      return;
-    }
-    try { await deleteCheck(report.id); setReport(null); setDeleted(true); resetReportUiState(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not delete this review.'); }
-  };
-
-  const download = async (format: 'json' | 'csv') => {
-    if (!report || report.id === demoSampleReport.id) return;
-    const response = await fetch(exportUrl(report.id, format));
-    if (!response.ok) { setError('The report export could not be downloaded.'); return; }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `roleproof-${report.id}.${format}`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    window.setTimeout(() => {
-      URL.revokeObjectURL(url);
-      anchor.remove();
-    }, 1000);
-  };
-
-  const copyMarkdownSummary = async () => {
-    if (!report) return;
-    try {
-      await navigator.clipboard.writeText(reportToMarkdown(report));
-      setCopiedMd(true);
-      window.setTimeout(() => setCopiedMd(false), 2000);
-    } catch {
-      setError('Could not copy Markdown summary to clipboard.');
-    }
-  };
-
-  const submitReviewFeedback = async () => {
-    if (!report || !feedbackKind || report.id === demoSampleReport.id) return;
-    setFeedbackBusy(true);
-    setError('');
-    try {
-      await submitFeedback(report.id, feedbackKind, feedbackNote);
-      setFeedbackSent(true);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not save feedback.');
-    } finally {
-      setFeedbackBusy(false);
-    }
-  };
-
-  if (report) {
-    const isPreview = report.id === demoSampleReport.id;
-    const retrievalDisabled = report.sources.some(item => item.detail.includes('URL_FETCH_ENABLED=false'));
-    const filteredFindings = findingFilter === 'all' ? report.findings : report.findings.filter(item => item.state === findingFilter);
-    const availableStates = ['attention', 'conflict', 'open', 'consistent'].filter(state => report.findings.some(item => item.state === state));
-    const sourceLabelsById = Object.fromEntries(report.sources.map(item => [item.id, item.filename || item.url || 'Supplied text']));
-    return <main className="page-shell review-shell">
-      <div className="review-titlebar">
-        <div>
-          <Link href="/checks/new" className="back-link">← New review</Link>
-          <span className="eyebrow">EVIDENCE REVIEW · <code className="mono-id">{report.id}</code></span>
-          <h1>Here’s what the material says.</h1>
-          <p>Created {formatDate(report.created_at)} · This is a structured review, not a fraud verdict.</p>
-        </div>
-        <div className="export-menu">
-          <button type="button" className="button button-secondary" onClick={() => setReceiptOpen(true)}>Review receipt</button>
-          <button type="button" className="button button-secondary" onClick={() => void copyMarkdownSummary()}>{copiedMd ? 'Copied MD ✓' : 'Copy Markdown'}</button>
-          {!isPreview && (
-            <>
-              <button type="button" className="button button-secondary" onClick={() => void download('json')}>Export JSON ↓</button>
-              <button type="button" className="button button-secondary" onClick={() => void download('csv')}>Export CSV ↓</button>
-            </>
+  if (demo && view === 'guided') return <PublicDemo />;
+  if (deleted)
+    return (
+      <main className="wrap content">
+        <h1>Review deleted from history.</h1>
+        <Link className="btn" href="/checks">
+          Review history
+        </Link>{' '}
+        <Link href="/checks/new">Start another review</Link>
+      </main>
+    );
+  if (!report || report.status !== 'completed') {
+    if (error || report?.status === 'failed')
+      return (
+        <main className="wrap content">
+          <h1>Review unavailable</h1>
+          <p role="alert">{error || report?.error}</p>
+          {process.env.NEXT_PUBLIC_BROWSER_HISTORY === 'true' && (
+            <p>Open this review in the browser that created it. If its cookie expired or was cleared, the report can no longer be opened.</p>
           )}
-          <button type="button" className="icon-button danger" aria-label="Delete review" onClick={() => void remove()}>⌫</button>
-        </div>
-      </div>
-      {error && <p className="form-error" role="alert">{error}</p>}
-      {retrievalDisabled && (
-        <div className="retrieval-notice" role="status">
-          <strong>Public page retrieval is disabled in this environment.</strong> Findings reflect only the supplied text and uploaded files.
-        </div>
-      )}
-      {whatChanged.length > 0 && (
-        <div className="what-changed-banner" role="status">
-          <strong>What changed:</strong> {whatChanged.join(' · ')}
-        </div>
-      )}
-      {busy && <div className="progress-card" role="status"><span className="spinner"/><div><strong>{progressStage.replaceAll('_', ' ') || 'Analysis in progress'}</strong><p>Refreshed from the persisted run status.</p></div></div>}
-      {(report.error || report.status === 'failed') && <p className="form-error" role="alert">{report.error || 'Analysis failed. You can retry with the supplied materials.'}</p>}
-      {report.status === 'failed' && lastForm && <button className="button button-secondary" onClick={() => void submit(lastForm)}>Retry with the supplied materials</button>}
-      {report.status === 'failed' && !lastForm && <Link className="button button-secondary" href="/checks/new">Start a new review to resubmit materials</Link>}
-      <div className="report-summary"><div><span className="eyebrow">REVIEW SCOPE</span><p>{report.scope}</p></div><div><span className="eyebrow">SOURCES</span><strong>{report.sources.length}</strong><small>supplied or checked</small></div><div><span className="eyebrow">STATUS</span><strong className={`status-${report.status}`}>{report.status}</strong><small>{report.methodology_version} method</small></div></div>
-      <div className="review-columns"><div className="review-primary"><section className="panel findings-panel"><div className="panel-heading"><div><span className="eyebrow">WHAT TO REVIEW</span><h2>Findings &amp; open questions</h2></div><span className="tiny-note">{filteredFindings.length} of {report.findings.length} items</span></div>{availableStates.length > 1 && <div className="filter-bar" role="group" aria-label="Filter findings"><button type="button" className={`feedback-chip${findingFilter === 'all' ? ' active' : ''}`} onClick={() => setFindingFilter('all')}>All ({report.findings.length})</button>{availableStates.map(state => { const count = report.findings.filter(item => item.state === state).length; return <button key={state} type="button" className={`feedback-chip${findingFilter === state ? ' active' : ''}`} onClick={() => setFindingFilter(state)}>{stateLabel(state)} ({count})</button>; })}</div>}<div className="finding-list">{filteredFindings.map(item => <FindingCard key={item.id} finding={item} sourceLabel={item.source_id ? sourceLabelsById[item.source_id] : undefined} onEvidence={inspectSource}/>)}</div></section><ClaimTable claims={report.claims} sources={report.sources} onSave={saveClaim} onInspectSource={inspectSource}/></div><aside className="review-aside"><section className="panel"><div className="panel-heading"><div><span className="eyebrow">SOURCE TRAIL</span><h2>What we looked at</h2></div></div><div className="source-list">{report.sources.map(item => <button type="button" className="source-item" key={item.id} onClick={() => inspectSource(item.id)}><span className="source-title">{item.filename || item.url || 'Supplied text'}</span><SourceBadge status={item.status}/><span className="source-detail">{item.detail}</span></button>)}</div></section>{runEvents.length > 0 && <section className="panel"><div className="panel-heading"><div><span className="eyebrow">STAGE LOG</span><h2>Run timeline</h2></div></div><ul className="timeline-list">{runEvents.map(event => <li className="timeline-item" key={event.id}><strong>{event.stage.replaceAll('_', ' ')}</strong><span>{formatDate(event.created_at)}</span></li>)}</ul></section>}<section className="caution-card"><span className="caution-mark">i</span><div><strong>Unknown is not unsafe.</strong><p>A missing match, inaccessible page, or unusual detail does not establish wrongdoing. Verify important facts through a contact you find independently.</p></div></section><section className="panel limitation-panel"><h2>Scope limits</h2><ul>{report.limitations.map(item => <li key={item}>{item}</li>)}</ul></section>{report.status === 'completed' && !isPreview && <section className="panel feedback-panel"><div className="panel-heading"><div><span className="eyebrow">LOCAL FEEDBACK</span><h2>Was this review helpful?</h2></div></div>{feedbackSent ? <p className="success-notice notice">Feedback saved locally for this review.</p> : <><div className="feedback-options">{([['useful', 'Useful'], ['incorrect_match', 'Incorrect match'], ['could_not_verify', 'Could not verify']] as const).map(([kind, label]) => <button key={kind} type="button" className={`feedback-chip${feedbackKind === kind ? ' active' : ''}`} onClick={() => setFeedbackKind(kind)}>{label}</button>)}</div><textarea className="compact-textarea" rows={2} maxLength={300} placeholder="Optional note about this review…" value={feedbackNote} onChange={e => setFeedbackNote(e.target.value)} /><button type="button" className="button button-secondary" disabled={!feedbackKind || feedbackBusy} onClick={() => void submitReviewFeedback()}>{feedbackBusy ? 'Saving…' : 'Save feedback'}</button></>}</section>}</aside></div>
-      <EvidenceDrawer source={source} highlightText={highlightText} onClose={() => { setSource(null); setHighlightText(undefined); }}/>
-      <ReviewReceipt report={report} open={receiptOpen} onClose={() => setReceiptOpen(false)}/>
-    </main>;
+          <div className="row">
+            <Link href="/checks">Review history</Link>
+            <Link href="/checks/new">Start a new review</Link>
+            <button className="btn" onClick={() => window.location.reload()}>
+              Retry
+            </button>
+          </div>
+        </main>
+      );
+    return <AnalysisProgress stage={report?.stage} events={events} id={checkId || ''} />;
   }
-
-  if (checkId && !report && !error) return <main className="page-shell"><div className="progress-card" role="status"><span className="spinner"/><div><strong>{progressStage ? `Analysis: ${progressStage.replaceAll('_', ' ')}` : 'Loading saved review'}</strong><p>Checking the persisted run status and stage.</p></div></div></main>;
-  if (checkId && !report && error) return <main className="page-shell"><p className="form-error" role="alert">{error}</p><EmptyState title="Review unavailable" message="This review may have been deleted or the local API may be offline."/></main>;
-  if (deleted) return <main className="page-shell"><div className="notice success-notice">Review deleted from local history.</div><EmptyState title="Ready when you are"/></main>;
-  return <main className="page-shell create-shell"><div className="create-grid"><ArtifactInput busy={busy} error={error} onSubmit={submit} initialText={initialText} progressStage={progressStage}/><aside className="side-note"><div className="side-note-icon">✳</div><span className="eyebrow">A BETTER WAY TO CHECK</span><h2>Evidence first.<br/>Certainty only when earned.</h2><p>RoleProof organizes what you received, compares a bounded set of public sources, and makes unanswered questions visible.</p><ul><li>Transparent checks, with source links</li><li>Editable extracted details</li><li>No black-box fraud score</li></ul>{mode === 'demo' && <button type="button" className="button button-secondary" onClick={() => { resetReportUiState(); setReport(demoSampleReport); }}>View completed sample →</button>}<div className="privacy-note"><span aria-hidden="true">⌑</span><p>Files are processed for text extraction. The original file bytes are discarded after processing.</p></div>{mode === 'demo' && <p className="demo-caption">The sample uses fictional company and contact details.</p>}</aside></div><EvidenceDrawer source={source} highlightText={highlightText} onClose={() => { setSource(null); setHighlightText(undefined); }}/></main>;
+  const r = report;
+  const title = valueOf(r, 'Role title') || 'Opportunity review';
+  const company = [
+    valueOf(r, 'Company'),
+    valueOf(r, 'Work mode'),
+    valueOf(r, 'Location'),
+    valueOf(r, 'Location / work mode'),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const overview = view === 'overview';
+  function inspect(id: string, text?: string) {
+    setSource(r.sources.find((s) => s.id === id) || null);
+    setHighlight(text);
+  }
+  function save(label: string, value: string) {
+    setPending((n) => n + 1);
+    const task = queue.current
+      .then(async () => {
+        setError('');
+        const updated = await updateClaim(r.id, label, value);
+        const changes = diffFindings(r.findings, updated.findings);
+        setChanges(changes.join(' · ') || label + ' updated. Findings recalculated.');
+        setFilter((current) => updated.findings.some((f) => f.state === current) ? current : 'all');
+        setSelected((current) => current.filter((text) => updated.questions.some((q) => q.text === text)));
+        setReport(updated);
+      })
+      .catch((e) => {
+        setError(e instanceof Error ? e.message : 'Could not save the change.');
+        throw e;
+      })
+      .finally(() => setPending((n) => n - 1));
+    queue.current = task.catch(() => {});
+    return task;
+  }
+  const questions = (
+    <Questions report={r} full={view === 'questions'} selected={selected} setSelected={setSelected} />
+  );
+  const findings = (
+    <FindingsPanel
+      findings={r.findings}
+      findingFilter={filter}
+      onFilterChange={setFilter}
+      sourceLabelsById={Object.fromEntries(r.sources.map((s) => [s.id, sourceName(s)]))}
+      onEvidence={inspect}
+    />
+  );
+  const sources = <SourceTrailPanel report={r} inspect={inspect} full={view === 'sources'} />;
+  const claims = (
+    <ClaimTable report={r} save={demo ? undefined : save} inspect={inspect} full={view === 'claims'} />
+  );
+  return (
+    <main className={'report view-' + view}>
+      <ReportHeader r={r} demo={demo} view={view} inspect={inspect} />
+      {view !== 'map' && (
+        <section className="mast dark">
+          <div className="wrap">
+            <div className="between">
+              <div>
+                <small>
+                  {overview
+                    ? r.id +
+                      '　·　' +
+                      (demo ? '26 Dec 2026' : formatDate(r.created_at))
+                    : (
+                        {
+                          claims: 'Stage 2 · Claim audit & correction',
+                          sources: 'Source library',
+                          questions: 'Open inquiry',
+                          findings: 'Deterministic rule audit',
+                          export: 'Portable evidence record',
+                        } as Record<string, string>
+                      )[view]}
+                </small>
+                <h1>{overview ? title : titles[view][0]}</h1>
+                <p>
+                  {overview
+                    ? company
+                    : view === 'export'
+                      ? 'Download the report for ' + [title, company].filter(Boolean).join(' · ') + '.'
+                      : titles[view][1]}
+                </p>
+              </div>
+              {overview && !demo && (
+                <div className="row report-actions">
+                  {r.claims.length > 0 && (
+                    <a href="#claims" className="btn small secondary">
+                      <Pencil />
+                      Edit all {r.claims.length} claims
+                    </a>
+                  )}
+                  <button className="btn small delete" onClick={() => setConfirm(true)}>
+                    Delete review
+                  </button>
+                </div>
+              )}
+              {view === 'questions' && (
+                <code>
+                  {r.questions.filter((q) => selected.includes(q.text)).length} selected for inquiry
+                </code>
+              )}
+            </div>
+            {overview && (
+              <div className="summary">
+                <p className="long">
+                  This dossier organizes {r.claims.length} claim fields from {r.sources.length} source{' '}
+                  {r.sources.length === 1 ? 'record' : 'records'}. {r.findings.length} rule observations
+                  surfaced{r.findings.length ? ' including “' + r.findings[0].title + '”' : ''}.{' '}
+                  {r.questions.length} questions remain for independent verification.
+                </p>
+                <div className="note">
+                  <strong className="long">No verdict issued</strong>
+                  <p className="long">
+                    This is a structured review, not a fraud verdict. Confirm important details
+                    independently.
+                  </p>
+                  <span className="short">
+                    No safety verdict issued. {r.findings.length} rule findings and {r.questions.length}{' '}
+                    open questions recorded.
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+      <div className="wrap content">
+        {error && <p role="alert">{error}</p>}
+        {pending > 0 ? (
+          <p role="status">Saving changes…</p>
+        ) : (
+          changes && (overview || view === 'claims') && (
+            <p role="status" className="notice">
+              <strong>What changed:</strong> {changes}
+            </p>
+          )
+        )}
+        {!demo && (overview || view === 'claims') && r.sources.some((s) => s.status === 'failed') && (
+          <p className="notice">
+            Some public pages were unavailable or retrieval was disabled.{' '}
+            <a href="#sources">Inspect source records</a>
+          </p>
+        )}
+        {overview && (
+          <div className="split">
+            <div className="stack">
+              {claims}
+              <section>
+                <div className="between section-title">
+                  <h2>Findings summary</h2>
+                  <a href="#findings">Open explorer</a>
+                </div>
+                {findings}
+              </section>
+            </div>
+            <aside className="stack">
+              {questions}
+              {sources}
+              <div className="note">
+                <h3>Scope limits</h3>
+                {r.limitations.map((l) => (
+                  <p key={l}>{l}</p>
+                ))}
+                <Link href="/methodology">View rules →</Link>
+              </div>
+              <div className="row">
+                <button className="btn small secondary" onClick={() => setReceipt(true)}>
+                  Review receipt
+                </button>
+                <CopyButton text={reportToMarkdown(r, { redact: true })}>
+                  Copy masked Markdown
+                </CopyButton>
+              </div>
+              {events.length > 0 && (
+                <section>
+                  <h2>Run timeline</h2>
+                  {events.map((e) => (
+                    <div key={e.id} className="between source-row">
+                      <strong>{e.stage.replaceAll('_', ' ')}</strong>
+                      <code>{formatDate(e.created_at)}</code>
+                    </div>
+                  ))}
+                </section>
+              )}
+              {!demo && <Feedback id={r.id} />}
+              <Link href="/checks/new" className="btn">
+                Review another opportunity
+              </Link>
+            </aside>
+          </div>
+        )}
+        {view === 'map' && <EvidenceMap report={r} inspect={inspect} />}
+        {view === 'findings' && <FindingsExplorer report={r} inspect={inspect} />}
+        {view === 'questions' && questions}
+        {view === 'sources' && sources}
+        {view === 'claims' && (
+          <>
+            {claims}
+            <div className="between ruled">
+              <p>Edits save automatically. You can return to these fields at any time.</p>
+              <a className="btn" href="#overview">
+                Open evidence report
+              </a>
+            </div>
+          </>
+        )}
+        {view === 'export' && !pending && <ExportPanel report={r} receipt={() => setReceipt(true)} />}
+      </div>
+      {confirm && (
+        <DeleteDialog
+          id={r.id}
+          title={[title, company].filter(Boolean).join(' — ')}
+          counts={[r.claims.length, r.sources.length, r.findings.length, r.questions.length]}
+          onClose={() => setConfirm(false)}
+          onDeleted={() => setDeleted(true)}
+        />
+      )}
+      <EvidenceDrawer
+        source={source}
+        sourceNumber={r.sources.findIndex((s) => s.id === source?.id) + 1}
+        highlightText={highlight}
+        onClose={() => setSource(null)}
+      />
+      <ReviewReceipt report={r} open={receipt} onClose={() => setReceipt(false)} />
+    </main>
+  );
 }

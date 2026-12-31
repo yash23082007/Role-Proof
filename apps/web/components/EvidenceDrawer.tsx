@@ -7,10 +7,13 @@ import { formatDate } from '../lib/formatters';
 
 function renderHighlightedExcerpt(excerpt: string, highlightText?: string) {
   if (!highlightText || !excerpt) return excerpt;
-  const candidates = highlightText
-    .split(/·|\n/)
-    .map(part => part.replace(/^[^:]{1,40}:\s*/, '').trim())
-    .filter(part => part.length >= 4);
+  const candidates = [
+    highlightText,
+    ...highlightText
+      .split(/·|\n/)
+      .map((part) => part.replace(/^[^:]{1,40}:\s*/, '').trim())
+      .filter((part) => part.length >= 4),
+  ];
   const lowerExcerpt = excerpt.toLowerCase();
   for (const candidate of candidates) {
     const idx = lowerExcerpt.indexOf(candidate.toLowerCase());
@@ -30,10 +33,12 @@ function renderHighlightedExcerpt(excerpt: string, highlightText?: string) {
 export default function EvidenceDrawer({
   source,
   highlightText,
+  sourceNumber,
   onClose,
 }: {
   source: Source | null;
   highlightText?: string;
+  sourceNumber?: number;
   onClose: () => void;
 }) {
   const drawerRef = useRef<HTMLElement>(null);
@@ -80,7 +85,7 @@ export default function EvidenceDrawer({
     <div
       className="drawer-backdrop"
       role="presentation"
-      onMouseDown={event => {
+      onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
@@ -93,10 +98,18 @@ export default function EvidenceDrawer({
       >
         <div className="drawer-heading">
           <div>
-            <span className="eyebrow">SOURCE RECORD</span>
+            <span className="eyebrow">
+              {sourceNumber ? `SOURCE ${String(sourceNumber).padStart(2, '0')}` : 'SOURCE RECORD'}
+            </span>
             <h2 id="evidence-title">Evidence details</h2>
           </div>
-          <button ref={closeRef} type="button" className="icon-button" aria-label="Close evidence" onClick={onClose}>
+          <button
+            ref={closeRef}
+            type="button"
+            className="icon-button"
+            aria-label="Close evidence"
+            onClick={onClose}
+          >
             ×
           </button>
         </div>

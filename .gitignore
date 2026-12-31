@@ -9,6 +9,11 @@ data/*.sqlite3
 data/*.sqlite3-shm
 data/*.sqlite3-wal
 .env
+.env.*
+!.env.example
+.vercel/
+.next-dev/
+.ruff_cache/
 node_modules/
 test-results/
 playwright-report/
@@ -20,3 +25,5 @@ coverage/
 # Preserve the local nested starter checkout without tracking it in this repository.
 my-app/
 next-app/
+*.tsbuildinfo
+release/

@@ -21,11 +21,13 @@ def validate_url(value: str) -> tuple[str, str, int, str]:
         if "%" in raw_host:
             raise ValueError("Percent-encoded hostnames are not supported")
         host = raw_host.encode("idna").decode("ascii").lower()
-        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        port = parsed.port if parsed.port is not None else (443 if parsed.scheme.lower() == "https" else 80)
     except (ValueError, UnicodeError):
         raise ValueError("Invalid source URL") from None
-    if parsed.scheme.lower() not in {"http", "https"} or not host or parsed.username or parsed.password:
+    if parsed.scheme.lower() not in {"http", "https"} or not host or "@" in parsed.netloc:
         raise ValueError("Only public HTTP or HTTPS URLs without credentials are supported")
+    if any(ch.isspace() or ch == "\\" for ch in host):
+        raise ValueError("Invalid source hostname")
     if port != (443 if parsed.scheme.lower() == "https" else 80):
         raise ValueError("Only standard HTTP and HTTPS ports are supported")
     if any(ord(ch) < 32 for ch in value):
