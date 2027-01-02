@@ -167,7 +167,6 @@ def build_findings(claims: list[dict[str, str]], source_ids: list[str]) -> list[
     app_url = c.get("Application URL", "")
     app_urls = [u.strip() for u in app_url.split(";") if u.strip()] if app_url and app_url != "Not found in supplied text" else []
     app_doms = list(dict.fromkeys(d for d in (host_domain(u) for u in app_urls) if d))
-    app_dom = app_doms[0] if app_doms else ""
     app_regs = {registered_domain(d) for d in app_doms}
     mismatched_domains = [dom for dom in email_doms if app_regs and registered_domain(dom) not in app_regs]
     if mismatched_domains and app_doms:
