@@ -23,7 +23,7 @@ export function Navigation({ full = false }: { full?: boolean }) {
 }
 export function Brand() {
   return (
-    <Link href="/" className="brand" aria-label="RoleProof home">
+    <Link href="/" className="brand" aria-label="Offerstet home">
       <svg viewBox="0 0 32 32" fill="none" width="28" height="28" aria-hidden="true">
         <rect x="2" y="2" width="28" height="28" rx="3" stroke="currentColor" strokeWidth="1.6" />
         <path d="M9 24 16 9l7 15" stroke="currentColor" strokeWidth="1.6" />
@@ -31,7 +31,7 @@ export function Brand() {
         <path d="M6 18h20" stroke="#db6716" strokeWidth="2" />
       </svg>
       <span>
-        RoleProof<small>THE EVIDENCE DESK</small>
+        Offerstet<small>THE EVIDENCE DESK</small>
       </span>
     </Link>
   );

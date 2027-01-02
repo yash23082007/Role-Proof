@@ -2,17 +2,15 @@ services:
   - type: web
     name: roleproof-api
     runtime: docker
-    plan: starter
+    plan: free
     dockerContext: .
     dockerfilePath: ./services/api/Dockerfile
     healthCheckPath: /api/health
-    disk:
-      name: roleproof-data
-      mountPath: /data
-      sizeGB: 1
     envVars:
+      # Render Free has ephemeral local storage; point ROLEPROOF_DB to a durable
+      # mounted store or migrate DB access to Neon/Supabase/Turso for persistent runs.
       - key: ROLEPROOF_DB
-        value: /data/roleproof.sqlite3
+        value: /tmp/roleproof.sqlite3
       - key: ROLEPROOF_ISOLATE_REVIEWS
         value: "true"
       - key: ROLEPROOF_SECURE_COOKIE

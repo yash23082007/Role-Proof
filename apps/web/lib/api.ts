@@ -46,7 +46,11 @@ async function send(path: string, init?: RequestInit): Promise<Response> {
 }
 
 type ServiceStatus = { status: string; mode: 'local' | 'browser'; secure_cookie: boolean; url_fetch_enabled: boolean };
+let cachedStatus: { value: ServiceStatus; expiresAt: number } | null = null;
+const STATUS_TTL_MS = 5 * 60 * 1000;
+
 export async function getServiceStatus(): Promise<ServiceStatus> {
+  if (cachedStatus && Date.now() < cachedStatus.expiresAt) return cachedStatus.value;
   const response = await send('/api/health', { signal: AbortSignal.timeout(12000) });
   const health: ServiceStatus = await response.json();
   if (health.status !== 'ok') throw new Error('The review service is unavailable.');
@@ -54,6 +58,7 @@ export async function getServiceStatus(): Promise<ServiceStatus> {
     (health.mode !== 'browser' || (location.protocol === 'https:' && !health.secure_cookie))) {
     throw new Error('Private browser history is unavailable. The operator must check the API cookie settings.');
   }
+  cachedStatus = { value: health, expiresAt: Date.now() + STATUS_TTL_MS };
   return health;
 }
 

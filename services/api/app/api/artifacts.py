@@ -59,13 +59,19 @@ def append_files(run_id: str, prepared: list[dict]):
         claims = [dict(row) for row in db.execute("SELECT label,value,artifact_id,original_value FROM claims WHERE run_id=? ORDER BY rowid", (run_id,))]
         sources = [dict(row) for row in db.execute("SELECT id,COALESCE(filename,url,'Supplied text') AS label FROM sources WHERE run_id=? ORDER BY rowid", (run_id,))]
         db.execute("DELETE FROM findings WHERE run_id=? AND rule_id!='R-CONFLICT-01'", (run_id,))
-        conflicts = {row["title"] for row in db.execute("SELECT title FROM findings WHERE run_id=?", (run_id,))}
+        conflicts = {
+            (row["title"], row["evidence"], row["source_id"])
+            for row in db.execute("SELECT title,evidence,source_id FROM findings WHERE run_id=? AND rule_id='R-CONFLICT-01'", (run_id,))
+        }
         findings = api.build_findings(claims, [source["id"] for source in sources])
-        findings.extend(f for f in api.compare_source_claims(sources, originals | extracted) if f["title"] not in conflicts)
+        findings.extend(
+            f for f in api.compare_source_claims(sources, originals | extracted)
+            if (f["title"], f["evidence"], f.get("source_id")) not in conflicts
+        )
         db.executemany(
             "INSERT INTO findings(id,run_id,rule_id,severity,state,title,explanation,evidence,source_id) VALUES(?,?,?,?,?,?,?,?,?)",
             [(item["id"], run_id, item["rule_id"], item["severity"], item["state"], item["title"], item["explanation"], item["evidence"], item.get("source_id")) for item in findings],
         )
-        db.execute("UPDATE runs SET updated_at=?,source_count=?,text_chars=text_chars+? WHERE id=?",
-                   (now, len(sources), sum(item["char_count"] for item in prepared), run_id))
+        db.execute("UPDATE runs SET updated_at=?,source_count=?,text_chars=text_chars+? WHERE id=? AND owner=?",
+                   (now, len(sources), sum(item["char_count"] for item in prepared), run_id, api.owner.get()))
     return api.get_run(run_id)

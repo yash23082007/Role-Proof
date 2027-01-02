@@ -105,6 +105,7 @@ def fetch_once(url: str, deadline: float | None = None, budget: dict[str, int] |
     last_error: Exception | None = None
     for family, sockaddr in addresses[:4]:
         sock: socket.socket | None = None
+        response: http.client.HTTPResponse | None = None
         try:
             sock = socket.socket(family, socket.SOCK_STREAM)
             _set_socket_timeout(sock, deadline)
@@ -132,6 +133,8 @@ def fetch_once(url: str, deadline: float | None = None, budget: dict[str, int] |
         except (OSError, ssl.SSLError, http.client.HTTPException, UnicodeError) as exc:
             last_error = exc
         finally:
+            if response:
+                response.close()
             if sock:
                 sock.close()
     raise ValueError(f"Source could not be retrieved: {(last_error.__class__.__name__ if last_error else 'NetworkError')}")
@@ -150,10 +153,11 @@ def fetch_public(url: str, deadline: float | None = None, budget: dict[str, int]
         if status < 200 or status >= 300:
             raise ValueError(f"Source returned HTTP {status}")
         content_type = headers.get("content-type", "").lower()
-        if not any(kind in content_type for kind in ("text/html", "application/xhtml+xml", "text/plain")):
-            raise ValueError("Source is not an HTML or plain-text page")
         content_type_header = Message()
         content_type_header["content-type"] = content_type
+        media_type = content_type_header.get_content_type()
+        if media_type not in {"text/html", "application/xhtml+xml", "text/plain"}:
+            raise ValueError("Source is not an HTML or plain-text page")
         charset = content_type_header.get_content_charset() or "utf-8"
         try:
             text = body.decode(charset, errors="replace")

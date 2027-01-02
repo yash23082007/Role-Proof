@@ -8,9 +8,9 @@ import '@fontsource/source-code-pro/latin-400.css';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'RoleProof — The Evidence Desk',
+  title: 'Offerstet — The Evidence Desk',
   description:
-    'Compare job listings, recruiter messages and offer details. Trace each finding to the evidence and prepare questions to ask.',
+    'Multi-source forensic job-offer auditor that compares recruiter emails, PDFs, screenshots, and career URLs side-by-side.',
 };
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -26,7 +26,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <footer className="site-footer">
           <div className="wrap between">
             <div>
-              <Link href="/">RoleProof — The Evidence Desk</Link>
+              <Link href="/">Offerstet — The Evidence Desk</Link>
               <p>Evidence for your next conversation.</p>
             </div>
             <Navigation />

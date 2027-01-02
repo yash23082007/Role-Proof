@@ -1,4 +1,5 @@
 import re
+from ..config import MAX_URLS
 from ..core.security import report_url
 
 MISSING = "Not found in supplied text"
@@ -58,7 +59,9 @@ def extract_claims(text: str, artifact_id: str) -> list[dict[str, str]]:
         )
     deadline = first(r"(?:apply by|deadline|applications? close(?:s)?|closing date)[ \t]*[:\-]?[ \t]*([^\n.;|]{3,80})", text)
     deadline = re.split(r"\s+(?:(?:at|via|on|through|using)\s+)?https?://", deadline, flags=re.I)[0].strip()
-    app_url = report_url(first(r"https?://[^\s)<>]+", text, 0))
+    raw_urls = [re.sub(r"[.,;]+$", "", u.strip()) for u in re.findall(r"https?://[^\s)<>]+", text, flags=re.I)]
+    safe_urls = list(dict.fromkeys(u for u in (report_url(raw) for raw in raw_urls) if u))[:MAX_URLS]
+    app_url = "; ".join(safe_urls)
     email = "; ".join(dict.fromkeys(re.findall(r"(?<![A-Z0-9._%+-])[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]{1,253}\.[A-Z]{2,}", text, flags=re.I)))
     fee = payment_text(text)
     experience = first(r"(?:experience|years? of experience|required experience)\s*[:\-]?\s*([^\n.]{2,60})", text)

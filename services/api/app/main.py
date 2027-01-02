@@ -65,25 +65,26 @@ async def check_browser_origin(request, call_next):
     origin = request.headers.get("origin")
     if request.method in {"POST", "PATCH", "DELETE"} and origin and origin not in allowed_origins:
         return Response(json.dumps({"detail": "Origin is not allowed"}), status_code=403, media_type="application/json")
-    if request.method in {"POST", "PATCH"} and request.url.path.startswith("/api/"):
-        limit = _request_body_limit(request.url.path)
-        raw_len = request.headers.get("content-length")
-        if raw_len is not None:
-            try:
-                content_length = int(raw_len)
-            except ValueError:
-                return Response(json.dumps({"detail": "Invalid content length"}), status_code=400, media_type="application/json")
-            if content_length > limit:
-                return Response(json.dumps({"detail": f"Request exceeds the {limit // 1024} KB limit"}), status_code=413, media_type="application/json")
-        else:
-            chunks: list[bytes] = []
-            total = 0
-            async for chunk in request.stream():
-                total += len(chunk)
-                if total > limit:
+    if request.url.path.startswith("/api/") and (request.method in {"POST", "PATCH", "DELETE"} or "/export." in request.url.path):
+        if request.method in {"POST", "PATCH"}:
+            limit = _request_body_limit(request.url.path)
+            raw_len = request.headers.get("content-length")
+            if raw_len is not None:
+                try:
+                    content_length = int(raw_len)
+                except ValueError:
+                    return Response(json.dumps({"detail": "Invalid content length"}), status_code=400, media_type="application/json")
+                if content_length > limit:
                     return Response(json.dumps({"detail": f"Request exceeds the {limit // 1024} KB limit"}), status_code=413, media_type="application/json")
-                chunks.append(chunk)
-            request._body = b"".join(chunks)
+            else:
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in request.stream():
+                    total += len(chunk)
+                    if total > limit:
+                        return Response(json.dumps({"detail": f"Request exceeds the {limit // 1024} KB limit"}), status_code=413, media_type="application/json")
+                    chunks.append(chunk)
+                request._body = b"".join(chunks)
         client_ip = request.client.host if request.client else "unknown"
         now = time.monotonic()
         with rate_lock:
@@ -121,10 +122,11 @@ def init_db() -> None:
     _db_init_db(DB_PATH)
 
 
-def get_run(run_id: str) -> dict[str, Any]:
+def get_run(run_id: str, owner_id: str | None = None) -> dict[str, Any]:
+    current_owner = owner.get() if owner_id is None else owner_id
     with connect() as db:
         db.execute("BEGIN")  # Read all report sections from the same SQLite snapshot.
-        row = db.execute("SELECT * FROM runs WHERE id=? AND owner=?", (run_id, owner.get())).fetchone()
+        row = db.execute("SELECT * FROM runs WHERE id=? AND owner=?", (run_id, current_owner)).fetchone()
         if not row:
             raise HTTPException(404, "Analysis run not found")
         report = json.loads(row["report_json"])
@@ -174,11 +176,12 @@ DEFAULT_LIMITATIONS = [
 ]
 
 
-def record_stage(run_id: str, stage: str, status: str = "running", error: str | None = None) -> None:
+def record_stage(run_id: str, stage: str, status: str = "running", error: str | None = None, owner_id: str | None = None) -> None:
+    current_owner = owner.get() if owner_id is None else owner_id
     now = dt.datetime.now(dt.timezone.utc).isoformat()
     with connect() as db:
         changed = db.execute("UPDATE runs SET updated_at=?,status=?,stage=?,error=? WHERE id=? AND owner=?",
-                             (now, status, stage, error, run_id, owner.get()))
+                             (now, status, stage, error, run_id, current_owner))
         if not changed.rowcount:
             return
         db.execute("INSERT INTO run_events(run_id,created_at,status,stage) VALUES(?,?,?,?)", (run_id, now, status, stage))
@@ -217,7 +220,9 @@ def create_check(
     run_id: str | None = None,
     supplied_artifacts: list[dict[str, Any]] | None = None,
     initialize_only: bool = False,
+    owner_id: str | None = None,
 ) -> dict[str, Any]:
+    current_owner = owner.get() if owner_id is None else owner_id
     supplied_list = []
     for title, body in [("Recruiter message", payload.recruiter_message), ("Offer details", payload.offer_details)]:
         body = body.strip()
@@ -239,7 +244,7 @@ def create_check(
             created_at = now
             existing = False
         else:
-            created_at = get_run(run_id)["created_at"]
+            created_at = get_run(run_id, owner_id=current_owner)["created_at"]
             existing = True
         queued = {
             "id": run_id,
@@ -260,14 +265,14 @@ def create_check(
             if existing:
                 changed = db.execute(
                     "UPDATE runs SET updated_at=?,status='running',stage='queued',source_count=?,text_chars=?,report_json=?,error=NULL WHERE id=? AND owner=? AND status!='running'",
-                    (now, initial_source_count, text_len, metadata, run_id, owner.get()),
+                    (now, initial_source_count, text_len, metadata, run_id, current_owner),
                 )
                 if not changed.rowcount:
                     raise HTTPException(409, "The review is already running or no longer available.")
             else:
                 db.execute(
                     "INSERT INTO runs(id,created_at,updated_at,status,stage,source_count,text_chars,report_json,owner) VALUES(?,?,?,?,?,?,?,?,?)",
-                    (run_id, created_at, now, "running", "queued", initial_source_count, text_len, metadata, owner.get()),
+                    (run_id, created_at, now, "running", "queued", initial_source_count, text_len, metadata, current_owner),
                 )
             db.execute("INSERT INTO run_events(run_id,created_at,status,stage) VALUES(?,?,?,?)", (run_id, now, "running", "queued"))
         return queued
@@ -279,19 +284,19 @@ def create_check(
     sources: list[dict[str, Any]] = []
     status, stage = "running", "source_retrieval"
     with connect() as db:
-        existing_row = db.execute("SELECT created_at FROM runs WHERE id=? AND owner=?", (run_id, owner.get())).fetchone()
+        existing_row = db.execute("SELECT created_at FROM runs WHERE id=? AND owner=?", (run_id, current_owner)).fetchone()
         if queued_run and not existing_row:
             raise HTTPException(404, "Analysis run not found")
         if existing_row:
             created_at = existing_row["created_at"]
             db.execute(
-                "UPDATE runs SET updated_at=?,status=?,stage=?,source_count=?,text_chars=?,error=NULL WHERE id=?",
-                (now, status, stage, (1 if payload.text.strip() else 0) + len(supplied_list) + len(urls[:MAX_URLS]), len(payload.text), run_id),
+                "UPDATE runs SET updated_at=?,status=?,stage=?,source_count=?,text_chars=?,error=NULL WHERE id=? AND owner=?",
+                (now, status, stage, initial_source_count, text_len, run_id, current_owner),
             )
         else:
             db.execute(
                 "INSERT INTO runs(id,created_at,updated_at,status,stage,source_count,text_chars,report_json,owner) VALUES(?,?,?,?,?,?,?,?,?)",
-                (run_id, created_at, now, status, stage, initial_source_count, text_len, "{}", owner.get()),
+                (run_id, created_at, now, status, stage, initial_source_count, text_len, "{}", current_owner),
             )
         db.execute("INSERT INTO run_events(run_id,created_at,status,stage) VALUES(?,?,?,?)", (run_id, now, status, stage))
     if payload.text.strip():
@@ -324,7 +329,7 @@ def create_check(
         })
     network_deadline = time.monotonic() + MAX_ANALYSIS_SECONDS
     request_budget = {"remaining": MAX_NETWORK_REQUESTS}
-    record_stage(run_id, "retrieving_sources")
+    record_stage(run_id, "retrieving_sources", owner_id=current_owner)
     for index, url in enumerate(urls[:MAX_URLS]):
         source_id = str(uuid.uuid4())
         try:
@@ -360,7 +365,7 @@ def create_check(
                 "char_count": 0,
             }
         sources.append(source)
-    record_stage(run_id, "extracting_claims")
+    record_stage(run_id, "extracting_claims", owner_id=current_owner)
     # Each input is individually bounded. Use the same extraction for the editable
     # ledger and the original-source comparisons, including details late in a file.
     extracted = {a["id"]: extract_claims(a["text"][:MAX_TEXT], a["id"]) for a in artifacts}
@@ -370,10 +375,10 @@ def create_check(
             if prefer_claim(by_label.get(claim["label"]), claim):
                 by_label[claim["label"]] = claim
     claims = list(by_label.values())
-    record_stage(run_id, "evaluating_rules")
+    record_stage(run_id, "evaluating_rules", owner_id=current_owner)
     findings = build_findings(claims, [s["id"] for s in sources])
     findings.extend(compare_source_claims(artifacts, extracted))
-    record_stage(run_id, "persisting_report")
+    record_stage(run_id, "persisting_report", owner_id=current_owner)
     completed_at = dt.datetime.now(dt.timezone.utc).isoformat()
     report = {
         "id": run_id,
@@ -394,8 +399,8 @@ def create_check(
         db.execute("DELETE FROM sources WHERE run_id=?", (run_id,))
         db.execute("DELETE FROM findings WHERE run_id=?", (run_id,))
         db.execute(
-            "UPDATE runs SET updated_at=?,status='completed',stage='complete',source_count=?,text_chars=? WHERE id=?",
-            (completed_at, len(sources), sum(len(a["text"]) for a in artifacts), run_id),
+            "UPDATE runs SET updated_at=?,status='completed',stage='complete',source_count=?,text_chars=? WHERE id=? AND owner=?",
+            (completed_at, len(sources), sum(len(a["text"]) for a in artifacts), run_id, current_owner),
         )
         db.executemany(
             "INSERT INTO claims(run_id,label,value,artifact_id,original_value,edited_at) VALUES(?,?,?,?,?,NULL)",
@@ -410,11 +415,11 @@ def create_check(
             [(f["id"], run_id, f["rule_id"], f["severity"], f["state"], f["title"], f["explanation"], f["evidence"], f.get("source_id")) for f in findings],
         )
         db.execute(
-            "UPDATE runs SET report_json=? WHERE id=?",
-            (json.dumps({k: v for k, v in report.items() if k not in {"claims", "sources", "findings"}}), run_id),
+            "UPDATE runs SET report_json=? WHERE id=? AND owner=?",
+            (json.dumps({k: v for k, v in report.items() if k not in {"claims", "sources", "findings"}}), run_id, current_owner),
         )
         db.execute("INSERT INTO run_events(run_id,created_at,status,stage) VALUES(?,?,?,?)", (run_id, completed_at, "completed", "complete"))
-    return get_run(run_id)
+    return get_run(run_id, owner_id=current_owner)
 
 
 @app.post("/api/checks", status_code=201)
@@ -426,11 +431,13 @@ def execute_check(
     payload: CheckRequest,
     run_id: str,
     supplied_artifacts: list[dict[str, Any]] | None = None,
+    owner_id: str | None = None,
 ) -> None:
+    current_owner = owner.get() if owner_id is None else owner_id
     try:
-        create_check(payload, run_id=run_id, supplied_artifacts=supplied_artifacts)
+        create_check(payload, run_id=run_id, supplied_artifacts=supplied_artifacts, owner_id=current_owner)
     except Exception as exc:
-        record_stage(run_id, "failed", status="failed", error=f"Analysis failed ({exc.__class__.__name__}). Resubmit the supplied input to retry.")
+        record_stage(run_id, "failed", status="failed", error=f"Analysis failed ({exc.__class__.__name__}). Resubmit the supplied input to retry.", owner_id=current_owner)
 
 
 @app.post("/api/checks/upload", status_code=201)
@@ -510,7 +517,7 @@ def edit_claim(run_id: str, payload: ClaimUpdate) -> dict[str, Any]:
             raise HTTPException(404, "Claim not found")
         db.execute("UPDATE claims SET value=?, edited_at=? WHERE run_id=? AND label=?", (payload.value, now, run_id, label))
         claims = [dict(r) for r in db.execute("SELECT label,value,artifact_id,original_value FROM claims WHERE run_id=? ORDER BY rowid", (run_id,))]
-        db.execute("UPDATE runs SET updated_at=? WHERE id=?", (now, run_id))
+        db.execute("UPDATE runs SET updated_at=? WHERE id=? AND owner=?", (now, run_id, owner.get()))
         source_rows = [dict(r) for r in db.execute("SELECT id FROM sources WHERE run_id=?", (run_id,))]
         # Conflicts describe the original documents, including material beyond the retained excerpts.
         db.execute("DELETE FROM findings WHERE run_id=? AND rule_id!='R-CONFLICT-01'", (run_id,))
@@ -576,6 +583,6 @@ app.include_router(runs_router)
 app.include_router(feedback_router)
 
 
-@app.get("/api/{path:path}")
+@app.api_route("/api/{path:path}", methods=["GET", "POST", "PATCH", "DELETE"])
 def unknown_api(path: str) -> Response:
     return Response(json.dumps({"detail": "Not found"}), status_code=404, media_type="application/json")

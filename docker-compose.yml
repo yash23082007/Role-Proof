@@ -5,10 +5,14 @@ services:
       dockerfile: services/api/Dockerfile
     environment:
       ROLEPROOF_DB: /data/roleproof.sqlite3
-      ROLEPROOF_CORS_ORIGINS: ${ROLEPROOF_ORIGIN:-http://127.0.0.1:3000,http://localhost:3000}
+      ROLEPROOF_CORS_ORIGINS: ${ROLEPROOF_CORS_ORIGINS:-http://127.0.0.1:3000,http://localhost:3000}
       ROLEPROOF_ISOLATE_REVIEWS: "true"
       ROLEPROOF_SECURE_COOKIE: ${ROLEPROOF_SECURE_COOKIE:-false}
       URL_FETCH_ENABLED: ${URL_FETCH_ENABLED:-false}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - roleproof-data:/data
     healthcheck:

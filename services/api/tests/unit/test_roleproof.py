@@ -498,3 +498,89 @@ def test_invalid_upload_and_overlong_legacy_input_are_rejected(client):
         result = client.post("/api/v1/checks/upload", files={"files": (filename, body)})
         assert result.status_code == 422
     assert client.get("/api/checks").json() == []
+
+
+def test_etld_plus_one_does_not_flag_legitimate_subdomain():
+    from services.api.app.verification.rules import build_findings, registered_domain
+
+    assert registered_domain("jobs.acme.com") == "acme.com"
+    assert registered_domain("careers.acme.co.in") == "acme.co.in"
+    claims = [
+        {"label": "Contact email", "value": "careers@acme.com", "artifact_id": "s1"},
+        {"label": "Application URL", "value": "https://jobs.acme.com/role/42", "artifact_id": "s1"},
+    ]
+    findings = build_findings(claims, ["s1"])
+    assert not any(f["rule_id"] == "R-DOMAIN-01" for f in findings)
+
+
+def test_domain_mismatch_and_personal_email_both_fire():
+    from services.api.app.verification.rules import build_findings
+
+    claims = [
+        {"label": "Contact email", "value": "hr.acme@gmail.com", "artifact_id": "s1"},
+        {"label": "Application URL", "value": "https://acme-careers.example/apply", "artifact_id": "s1"},
+    ]
+    rule_ids = {f["rule_id"] for f in build_findings(claims, ["s1"])}
+    assert {"R-DOMAIN-01", "R-EMAIL-01"} <= rule_ids
+
+
+def test_lookalike_punycode_and_india_scam_rules_fire():
+    from services.api.app.verification.rules import build_findings
+
+    claims = [
+        {"label": "Company", "value": "Acme Labs", "artifact_id": "s1"},
+        {"label": "Contact email", "value": "hr@acrne.example", "artifact_id": "s1"},
+        {"label": "Application URL", "value": "https://acme.example/apply; https://bit.ly/fake", "artifact_id": "s1"},
+        {"label": "Payment / fee language", "value": "Pay Rs 2,500 refundable training deposit via UPI for Aadhaar KYC verification within 12 hours. Interview only on WhatsApp.", "artifact_id": "s1"},
+    ]
+    findings = build_findings(claims, ["s1"])
+    by_rule = {f["rule_id"]: f for f in findings}
+    assert "R-LOOKALIKE-01" in by_rule and by_rule["R-LOOKALIKE-01"]["severity"] == "high"
+    assert "R-LINK-01" in by_rule
+    assert "R-CHAT-01" in by_rule
+    assert "R-URGENCY-01" in by_rule
+    assert "R-KYC-01" in by_rule and by_rule["R-KYC-01"]["severity"] == "high"
+    assert "1930" in by_rule["R-PAYMENT-01"]["explanation"]
+
+
+def test_scope_rule_not_suppressed_by_company_only_and_conflict_severity_is_high():
+    from services.api.app.verification.rules import build_findings, compare_source_claims
+
+    claims = [{"label": "Company", "value": "Example Corp", "artifact_id": "s1"}]
+    rule_ids = {f["rule_id"] for f in build_findings(claims, ["s1"])}
+    assert {"R-SOURCE-01", "R-SCOPE-01", "R-AUTH-01"} <= rule_ids
+
+    artifacts = [
+        {"id": "a", "label": "Listing"},
+        {"id": "b", "label": "Email"},
+        {"id": "c", "label": "PDF"},
+    ]
+    extracted = {
+        "a": [{"label": "Compensation", "value": "₹30,000 per month"}],
+        "b": [{"label": "Compensation", "value": "₹40,000 per month"}],
+        "c": [{"label": "Compensation", "value": "₹50,000 per month"}],
+    }
+    conflicts = compare_source_claims(artifacts, extracted)
+    assert len(conflicts) == 1
+    assert conflicts[0]["severity"] == "high"
+    assert all(val in conflicts[0]["evidence"] for val in ("₹30,000", "₹40,000", "₹50,000"))
+
+
+def test_multi_url_extraction_and_rank_findings_identity():
+    from services.api.app.ingestion.normalize_text import extract_claims
+    from services.api.app.ml.inference import rank_findings
+
+    text = "Apply at https://one.example/a or https://two.example/b?token=secret and https://one.example/a"
+    claims = extract_claims(text, "s1")
+    app_url = next(c["value"] for c in claims if c["label"] == "Application URL")
+    assert "https://one.example/a" in app_url
+    assert "https://two.example/b" in app_url
+    assert "token=secret" not in app_url
+
+    sample = [{"id": "1"}, {"id": "2"}]
+    assert rank_findings(sample) == sample
+
+
+def test_unknown_api_mutations_return_404(client):
+    assert client.post("/api/does-not-exist", json={}).status_code == 404
+    assert client.delete("/api/does-not-exist").status_code == 404

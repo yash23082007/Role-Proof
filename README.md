@@ -1,8 +1,8 @@
-# RoleProof
+# Offerstet
 
-RoleProof is an evidence-first workspace for reviewing job and internship opportunities. It organizes claims from supplied messages and documents, compares a bounded set of public pages, highlights inconsistencies, and keeps unanswered questions visible. It does not decide whether an employer or opportunity is fraudulent.
+Offerstet is a multi-source forensic job-offer auditor that compares recruiter emails, PDFs, screenshots, and career URLs side-by-side to catch domain spoofs, fee traps, and contradicting terms. It organizes claims from supplied artifacts, highlights inconsistencies, and keeps unanswered questions visible without inventing a "Safe" or fraud verdict.
 
-## Using RoleProof
+## Using Offerstet
 
 1. Open `/demo` to explore a fictional report, or `/checks/new` to start your own review.
 2. Paste a listing, recruiter message, or offer details in separate tabs to compare them as distinct sources. You can also attach a PDF, UTF-8 text file, PNG, or JPEG.
@@ -19,6 +19,16 @@ Requirements: Python 3.12+, Node.js 22.12+, and npm. No account, model API key, 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.txt
+npm ci
+npm run dev:stack
+```
+
+On macOS / Linux:
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 npm ci
 npm run dev:stack

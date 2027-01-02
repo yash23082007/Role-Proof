@@ -18,4 +18,7 @@ async function extract() {
   }
 }
 
-extract().catch(() => { process.exitCode = 1; });
+extract().catch((err) => {
+  process.stderr.write((err && err.message ? err.message : String(err)) + "\n");
+  process.exitCode = 1;
+});

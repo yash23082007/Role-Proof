@@ -18,8 +18,9 @@ def _api():
 @router.post("", status_code=202)
 def create_check_v1(payload: CheckRequest, background_tasks: BackgroundTasks):
     api = _api()
-    run = api.create_check(payload, initialize_only=True)
-    background_tasks.add_task(api.execute_check, payload, run["id"])
+    owner_id = api.owner.get()
+    run = api.create_check(payload, initialize_only=True, owner_id=owner_id)
+    background_tasks.add_task(api.execute_check, payload, run["id"], owner_id=owner_id)
     return run
 
 
@@ -44,8 +45,9 @@ async def create_check_upload_v1(
         )
     except ValidationError as exc:
         raise HTTPException(422, exc.errors()[0]["msg"]) from None
-    run = api.create_check(payload, supplied_artifacts=file_artifacts, initialize_only=True)
-    background_tasks.add_task(api.execute_check, payload, run["id"], file_artifacts)
+    owner_id = api.owner.get()
+    run = api.create_check(payload, supplied_artifacts=file_artifacts, initialize_only=True, owner_id=owner_id)
+    background_tasks.add_task(api.execute_check, payload, run["id"], file_artifacts, owner_id=owner_id)
     return run
 
 
@@ -70,8 +72,9 @@ def read_check_v1(run_id: str):
 @router.post("/{run_id}/analyze", status_code=202)
 def analyze_check_v1(run_id: str, payload: CheckRequest, background_tasks: BackgroundTasks):
     api = _api()
-    run = api.create_check(payload, run_id=run_id, initialize_only=True)
-    background_tasks.add_task(api.execute_check, payload, run["id"])
+    owner_id = api.owner.get()
+    run = api.create_check(payload, run_id=run_id, initialize_only=True, owner_id=owner_id)
+    background_tasks.add_task(api.execute_check, payload, run["id"], owner_id=owner_id)
     return run
 
 

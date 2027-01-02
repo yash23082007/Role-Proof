@@ -27,3 +27,7 @@ my-app/
 next-app/
 *.tsbuildinfo
 release/
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
